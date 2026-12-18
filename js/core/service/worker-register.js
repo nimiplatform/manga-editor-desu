@@ -1,5 +1,13 @@
+const isNimiHostEnvironment=()=>{
+if (typeof window==="undefined") return false;
+if (window.__NIMI_MODE__||window.__NIMI_APP_SHELL_BOOTSTRAP__) return true;
+if (typeof document!=="undefined"&&document.querySelector("nimi-shell")) return true;
+return false;
+};
+
 const isPWAEligible=()=>{
 if (typeof window==="undefined") return false;
+if (isNimiHostEnvironment()) return false;
 const isSecureContext=
 window.isSecureContext||
 location.hostname==="localhost"||

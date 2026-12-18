@@ -1,16 +1,43 @@
 {
   "name": "manga-editor-desu",
   "version": "1.0.0",
-  "description": "Manga Editor",
+  "private": true,
+  "description": "Browser-based manga and comic creation studio with panel layouts, speech bubbles, screentones, vertical text, Nimi AI Manga Studio, and Nimi PC project archive.",
+  "license": "GPL-3.0",
   "type": "module",
+  "packageManager": "pnpm@10.34.9",
   "scripts": {
+    "dev": "nimi-app dev --shell electron",
+    "dev:web": "vite --host 127.0.0.1 --port 4412 --strictPort",
+    "dev:renderer": "vite --host 127.0.0.1 --port 4412 --strictPort",
+    "dev:shell": "nimi-app dev",
+    "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --mode web",
+    "build:web:release": "tsc --noEmit && vite build --mode web-release",
+    "preview": "vite preview --host 127.0.0.1 --port 4412",
+    "check": "nimi-app check",
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack",
+    "test": "vitest",
+    "test:app": "vitest run",
     "lint": "eslint js/ --ext .js",
     "lint:fix": "eslint js/ --ext .js --fix",
     "format": "node scripts/remove-spaces.cjs",
     "check-translations": "node scripts/check-translations.cjs"
   },
+  "dependencies": {
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0"
+  },
   "devDependencies": {
+    "@eslint/js": "^8.57.0",
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1",
+    "@types/node": "^25.9.9",
     "eslint": "^8.57.0",
-    "@eslint/js": "^8.57.0"
+    "jsdom": "^29.1.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
   }
 }

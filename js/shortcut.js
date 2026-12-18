@@ -495,10 +495,29 @@ activeObjectMoveStep=0;
 // DIV を丸ごと除外していたため、フォーカスがDIVにあると Ctrl+Z だけ効かなかった。
 // 実際に文字が入るのは編集可能なとき（contentEditable、readOnlyでない入力欄）だけなので、
 // タグ名ではなく編集できるかどうかで判定する
+function isInsideNimiUi(element) {
+if (!element) {
+return false;
+}
+const tag=(element.tagName||'').toUpperCase();
+if (tag==='NIMI-SHELL'||tag==='NIMI-MODEL-PILL') {
+return true;
+}
+if (typeof element.closest==='function') {
+if (element.closest('[data-nimi-ui="true"], nimi-shell, nimi-model-pill')) {
+return true;
+}
+}
+return false;
+}
+
 function isEditableTagsActive(element) {
 const activeElement=element||document.activeElement;
 if (!activeElement) {
 return false;
+}
+if (isInsideNimiUi(activeElement)||isInsideNimiUi(document.activeElement)) {
+return true;
 }
 if (activeElement.isContentEditable) {
 return true;
@@ -551,6 +570,9 @@ saveStateByManual();
 }
 
 document.addEventListener("paste",function (event) {
+if (isEditableTagsActive(event.target)) {
+return;
+}
 const items=event.clipboardData.items;
 for (let i=0;i<items.length;i++) {
 if (items[i].kind==="file"&&items[i].type.startsWith("image/")) {

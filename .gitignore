@@ -172,3 +172,13 @@ test_offscreen.html
 
 # PoC（ONNXモデル等の大きなバイナリを含む。検索対象からも外す）
 poc/
+
+# Nimi build and local verification artifacts
+dist-web/
+.nimi/local/
+*.nimiapp
+.vite/
+
+
+**/.vite/
+

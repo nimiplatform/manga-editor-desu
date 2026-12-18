@@ -120,6 +120,7 @@
 </head>
 <!-- ========== Body ========== -->
 <body>
+    <nimi-shell></nimi-shell>
 
     <!-- The editor is a canvas application, so the page has no visible heading of
          its own. This one is for crawlers and screen readers; it is positioned
@@ -364,6 +365,11 @@ function getElementClasses(element) {
                                 <a class="dropdown-item" href="#" id="projectLoad">
                                     <i class="material-icons">folder_zip</i> <span data-i18n="projectLoad">Project
                                         Load</span> (Ctrl+O)
+                                </a>
+                            </li>
+                            <li>
+                                <a class="dropdown-item" href="#" id="nimiProjectsMenuAction" data-nimi-open-tab="projects">
+                                    <i class="material-icons">cloud_done</i> <span>Nimi PC Projects</span>
                                 </a>
                             </li>
                             <li>
@@ -764,6 +770,12 @@ function getElementClasses(element) {
 
 
                 <ul class="navbar-nav ms-auto d-flex align-items-center py-2">
+                    <li class="nav-item d-flex align-items-center me-2">
+                     <button type="button" id="nimi-studio-toggle-btn" class="nimi-nav-studio-btn" aria-expanded="false" aria-controls="nimi-manga-studio-drawer">
+                      <span class="material-icons" aria-hidden="true">auto_awesome</span>
+                      <span>Nimi AI Studio</span>
+                     </button>
+                    </li>
                     <li class="nav-item d-flex" >
                      <button data-i18n="pwa_install" id="pwa-install-button" class="btn btn-outline-secondary me-2" style="margin-top: 5px; padding-top: 0px; padding-bottom: 0px; padding-left: 10px;padding-right: 10px;"></button>
                     </li>
@@ -2991,6 +3003,7 @@ oninput="document.getElementById('inpaint-denoise-label').textContent=this.value
 </div>
 </div>
 
+<script type="module" src="/src/nimi/main.ts"></script>
 </body>
 
 </html>

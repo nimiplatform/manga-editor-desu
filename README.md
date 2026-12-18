@@ -4,6 +4,13 @@ English |
 
 # Manga Editor Desu! Pro Edition
 
+> **Nimi App Adaptation (`nimi` branch)**
+> - **Upstream:** https://github.com/new-sankaku/manga-editor-desu (GPL-3.0)
+> - **Upstream Baseline Commit:** `04e0cf3de1f3677682f6d1831f2713db70e441ba`
+> - **Carriers:** `managed-web` (Nimi Desktop) and `web` (Hosted Web), `access_mode: guest-preview`
+> - **Nimi Additions:** Vite build/dev wrapper with `nimiAppVitePlugin()`, single `<nimi-shell>` mount, collapsible **Nimi AI Manga Studio** drawer (`writer` slot for streaming panel scripts/dialogue/SFX/JP-EN-ZH translation + one-click speech-bubble insertion; optional `artist` slot for `image.generate` panel artwork with direct panel/canvas insertion), and explicit **Nimi PC Saved Manga Projects** (`storage.assets`) with SHA-256 verification and strict guest-draft isolation. All upstream Fabric.js manga editing features and file formats (`.lz4`, PNG, SVG) are preserved.
+
+
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![GitHub Stars](https://img.shields.io/github/stars/new-sankaku/manga-editor-desu?style=social)](https://github.com/new-sankaku/manga-editor-desu)
 

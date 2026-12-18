@@ -1,0 +1,58 @@
+schema_version: 2
+app_id: io.github.nimiplatform.manga-editor-desu
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Manga Editor Desu!
+    summary: Manga and comic creation studio with panel layouts, speech bubbles, screentones, vertical text, Nimi AI script/panel generation, and Nimi PC project archives.
+  zh:
+    display_name: 漫画工坊 · Manga Editor Desu!
+    summary: 专业漫画与分镜创作工坊，内置分镜模板、气泡对白、网点纸与竖排文字，支持 Nimi AI 剧本对白翻译、可选分镜插画生成与 Nimi PC 项目存档。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: manga-editor-desu
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: writer
+    capability_contract: text.generate
+    label: AI Manga Script & Dialogue
+    description: Write and polish manga panel breakdowns, punchy speech-bubble dialogue, sound effects (SFX), and Japanese/English/Chinese manga dialogue translation.
+    required: true
+  - slot_id: artist
+    capability_contract: image.generate
+    label: AI Panel Artwork
+    description: Optional manga and comic panel illustration generator that inserts artwork directly onto the canvas or into the selected panel frame.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4412
+  web:
+    command: pnpm run dev:web
+    local_port: 4412
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/manga-editor-desu
+  support_url: https://github.com/nimiplatform/manga-editor-desu/issues
