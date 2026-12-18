@@ -8,15 +8,10 @@ import {
   getMangaGlobals,
   insertArtworkOnCanvas,
   insertTextBubbleOnCanvas,
-  readCanvasContext,
-  readLocalAutoSaveDraft,
-  type LocalGuestAutoSaveSummary
+  readCanvasContext
 } from "./canvas-bridge";
 import {
   connectAndListSavedMangaProjects,
-  dismissGuestDraftImportPrompt,
-  importGuestAutoSaveDraftToNimiPc,
-  isGuestDraftImportDismissed,
   listSavedMangaProjectsPassive,
   openMangaProjectFromNimiPc,
   removeMangaProjectFromNimiPc,
@@ -70,13 +65,8 @@ interface StudioCopy {
   projectNamePlaceholder: string;
   saveToNimiPc: string;
   refreshProjects: string;
-  connectProjects: string;
   openProject: string;
   deleteProject: string;
-  guestStorageNotice: string;
-  guestDraftTitle: string;
-  importGuestDraft: string;
-  keepLocal: string;
   noProjects: string;
 }
 
@@ -113,13 +103,8 @@ const COPY: Record<"en" | "ja" | "zh", StudioCopy> = {
     projectNamePlaceholder: "Project title (e.g. Chapter 1 - Page 1)...",
     saveToNimiPc: "Save to Nimi PC",
     refreshProjects: "Refresh",
-    connectProjects: "Connect Nimi PC",
     openProject: "Open",
     deleteProject: "Delete",
-    guestStorageNotice: "Guest mode: edits and auto-save stay in this browser. Connect Nimi PC to save full multi-page manga archives.",
-    guestDraftTitle: "Local browser auto-save found (isolated from Nimi PC):",
-    importGuestDraft: "Import Draft to Nimi PC",
-    keepLocal: "Keep Local",
     noProjects: "No manga projects saved on your Nimi PC yet."
   },
   ja: {
@@ -154,13 +139,8 @@ const COPY: Record<"en" | "ja" | "zh", StudioCopy> = {
     projectNamePlaceholder: "プロジェクト名（例: 第1話 ネーム）...",
     saveToNimiPc: "Nimi PCに保存",
     refreshProjects: "更新",
-    connectProjects: "Nimi PCに接続",
     openProject: "開く",
     deleteProject: "削除",
-    guestStorageNotice: "ゲストモード：編集内容と自動保存はこのブラウザ内に留まります。Nimi PC接続で複数ページを安全に保管できます。",
-    guestDraftTitle: "ブラウザの自動保存下書きを検出（Nimi PCとは分離）:",
-    importGuestDraft: "Nimi PCに取り込む",
-    keepLocal: "ローカルのまま",
     noProjects: "Nimi PCに保存された漫画プロジェクトはまだありません。"
   },
   zh: {
@@ -195,13 +175,8 @@ const COPY: Record<"en" | "ja" | "zh", StudioCopy> = {
     projectNamePlaceholder: "项目名称（如：第一话 分镜稿）...",
     saveToNimiPc: "保存到 Nimi PC",
     refreshProjects: "刷新",
-    connectProjects: "连接 Nimi PC",
     openProject: "打开",
     deleteProject: "删除",
-    guestStorageNotice: "访客模式：画布编辑与自动保存仅保存在本地浏览器。连接 Nimi PC 后可将完整多页漫画归档到本机。",
-    guestDraftTitle: "检测到本地浏览器自动保存草稿（已与 Nimi PC 隔离）：",
-    importGuestDraft: "导入到 Nimi PC",
-    keepLocal: "保留在本地",
     noProjects: "你的 Nimi PC 中尚未保存漫画项目。"
   }
 };
@@ -228,8 +203,9 @@ export class NimiMangaStudioController {
   private artistAbort: AbortController | null = null;
   private latestArtwork: { bytes: Uint8Array; mimeType: string; objectUrl: string } | null = null;
   private projects: SavedMangaProjectEntry[] = [];
-  private localDraft: LocalGuestAutoSaveSummary | null = null;
   private mounted = false;
+  private unsubSession: (() => void) | null = null;
+  private unsubCleared: (() => void) | null = null;
 
   mount(): void {
     if (this.mounted || typeof document === "undefined") return;
@@ -256,9 +232,23 @@ export class NimiMangaStudioController {
     this.bindEvents();
     this.bindExternalTriggers();
 
-    subscribeNimiSession(state => this.handleSessionUpdate(state));
-    onNimiSessionCleared(() => this.handleSessionCleared());
+    this.unsubSession = subscribeNimiSession(state => this.handleSessionUpdate(state));
+    this.unsubCleared = onNimiSessionCleared(() => this.handleSessionCleared());
     this.handleSessionUpdate(getNimiSessionState());
+  }
+
+  unmount(): void {
+    this.writerAbort?.abort();
+    this.artistAbort?.abort();
+    this.clearArtworkPreview();
+    this.unsubSession?.();
+    this.unsubSession = null;
+    this.unsubCleared?.();
+    this.unsubCleared = null;
+    this.drawer?.remove();
+    this.drawer = null;
+    this.isOpen = false;
+    this.mounted = false;
   }
 
   open(tab?: StudioTabId): void {
@@ -437,21 +427,11 @@ export class NimiMangaStudioController {
 
         <!-- Nimi PC Saved Projects Section -->
         <section class="nimi-panel-section" data-section="projects">
-          <div id="nimi-projects-connection-banner" class="nimi-status-line"></div>
-
           <div class="nimi-field-row">
             <input type="text" id="nimi-project-name" class="nimi-input" placeholder="${t.projectNamePlaceholder}" />
             <div class="nimi-actions-row">
               <button type="button" id="nimi-project-save-btn" class="nimi-btn nimi-btn-primary">${t.saveToNimiPc}</button>
               <button type="button" id="nimi-project-refresh-btn" class="nimi-btn">${t.refreshProjects}</button>
-            </div>
-          </div>
-
-          <div id="nimi-guest-draft-banner" class="nimi-banner" style="display:none;">
-            <div id="nimi-guest-draft-text"></div>
-            <div class="nimi-actions-row">
-              <button type="button" id="nimi-guest-draft-import-btn" class="nimi-btn nimi-btn-primary">${t.importGuestDraft}</button>
-              <button type="button" id="nimi-guest-draft-dismiss-btn" class="nimi-btn">${t.keepLocal}</button>
             </div>
           </div>
 
@@ -515,11 +495,6 @@ export class NimiMangaStudioController {
     // Projects events
     this.q("#nimi-project-save-btn")?.addEventListener("click", () => void this.saveCurrentProject());
     this.q("#nimi-project-refresh-btn")?.addEventListener("click", () => void this.connectAndRefreshProjects());
-    this.q("#nimi-guest-draft-import-btn")?.addEventListener("click", () => void this.importGuestDraft());
-    this.q("#nimi-guest-draft-dismiss-btn")?.addEventListener("click", () => {
-      dismissGuestDraftImportPrompt(getNimiSessionState().viewKey);
-      this.renderGuestDraftBanner();
-    });
   }
 
   private setStatus(elementId: string, message: string, isError = false): void {
@@ -573,8 +548,8 @@ export class NimiMangaStudioController {
 
       if (!result.ok) {
         if ("blocked" in result) {
-          // Nimi Center drawer opened contextually by requireNimiRuntime; keep calm, no error toast spam.
-          this.setStatus("nimi-writer-status", "Connect your Nimi PC and select a writer model in Nimi Center.");
+          // Nimi Center drawer opened contextually by requireNimiRuntime; return silently without redundant notices.
+          this.setStatus("nimi-writer-status", "");
           return;
         }
         this.setStatus("nimi-writer-status", "Generation stopped.");
@@ -747,10 +722,8 @@ export class NimiMangaStudioController {
 
       if (!result.ok) {
         if ("blocked" in result) {
-          this.setStatus(
-            "nimi-art-status",
-            "Connect your Nimi PC and configure an image model for the optional artist slot in Nimi Center."
-          );
+          // Nimi Center drawer opened contextually by requireNimiRuntime; return silently without redundant notices.
+          this.setStatus("nimi-art-status", "");
           return;
         }
         this.setStatus("nimi-art-status", "Panel artwork generation canceled.");
@@ -810,19 +783,8 @@ export class NimiMangaStudioController {
   }
 
   private handleSessionUpdate(state: NimiSessionState): void {
-    const banner = this.q<HTMLElement>("#nimi-projects-connection-banner");
-    const t = this.copy();
-    if (banner) {
-      banner.textContent = state.connected
-        ? `Connected to ${state.accountLabel ?? "Nimi PC"} — full multi-page projects save to Nimi PC managed asset storage.`
-        : t.guestStorageNotice;
-    }
     if (state.connected && this.isOpen && this.activeTab === "projects") {
       void this.refreshProjectsPassive();
-    } else if (!state.connected) {
-      this.projects = [];
-      this.renderProjectList();
-      this.renderGuestDraftBanner();
     }
   }
 
@@ -831,10 +793,8 @@ export class NimiMangaStudioController {
     this.artistAbort?.abort();
     this.clearArtworkPreview();
     this.projects = [];
-    this.localDraft = null;
     this.renderProjectList();
-    this.renderGuestDraftBanner();
-    this.setStatus("nimi-projects-status", "Session cleared. Local canvas remains available in guest mode.");
+    this.setStatus("nimi-projects-status", "");
   }
 
   private async refreshProjectsPassive(): Promise<void> {
@@ -842,13 +802,6 @@ export class NimiMangaStudioController {
       const res = await listSavedMangaProjectsPassive();
       this.projects = res.entries;
       this.renderProjectList();
-      if (res.connected) {
-        this.localDraft = await readLocalAutoSaveDraft();
-        this.renderGuestDraftBanner();
-      } else {
-        this.localDraft = null;
-        this.renderGuestDraftBanner();
-      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.setStatus("nimi-projects-status", msg, true);
@@ -860,13 +813,11 @@ export class NimiMangaStudioController {
     try {
       const res = await connectAndListSavedMangaProjects();
       if (res.status === "connection-required") {
-        this.setStatus("nimi-projects-status", "Connect your Nimi PC in Nimi Center to access saved projects.");
+        this.setStatus("nimi-projects-status", "");
         return;
       }
       this.projects = res.entries;
       this.renderProjectList();
-      this.localDraft = await readLocalAutoSaveDraft();
-      this.renderGuestDraftBanner();
       this.setStatus("nimi-projects-status", `Loaded ${res.entries.length} saved project(s) from Nimi PC.`);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -884,7 +835,7 @@ export class NimiMangaStudioController {
     try {
       const res = await saveActiveCanvasProjectToNimiPc(name);
       if (res.status === "connection-required") {
-        this.setStatus("nimi-projects-status", "Not saved — connect your Nimi PC in Nimi Center first.");
+        this.setStatus("nimi-projects-status", "");
         return;
       }
       if (nameInput) nameInput.value = res.entry.name;
@@ -902,54 +853,6 @@ export class NimiMangaStudioController {
     }
   }
 
-  private async importGuestDraft(): Promise<void> {
-    if (!this.localDraft) return;
-    const btn = this.q<HTMLButtonElement>("#nimi-guest-draft-import-btn");
-    if (btn) btn.disabled = true;
-    this.setStatus("nimi-projects-status", "Importing local browser auto-save draft to Nimi PC...");
-    try {
-      const res = await importGuestAutoSaveDraftToNimiPc(this.localDraft);
-      if (!res) {
-        this.setStatus("nimi-projects-status", "No local guest auto-save draft available.");
-        return;
-      }
-      if (res.status === "connection-required") {
-        this.setStatus("nimi-projects-status", "Connect your Nimi PC in Nimi Center first.");
-        return;
-      }
-      dismissGuestDraftImportPrompt(getNimiSessionState().viewKey);
-      this.renderGuestDraftBanner();
-      await this.refreshProjectsPassive();
-      this.setStatus("nimi-projects-status", `Imported local draft as "${res.entry.name}".`);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.setStatus("nimi-projects-status", msg, true);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  private renderGuestDraftBanner(): void {
-    const banner = this.q<HTMLElement>("#nimi-guest-draft-banner");
-    const textEl = this.q<HTMLElement>("#nimi-guest-draft-text");
-    if (!banner || !textEl) return;
-
-    const state = getNimiSessionState();
-    const shouldShow =
-      state.connected &&
-      Boolean(this.localDraft?.exists) &&
-      !isGuestDraftImportDismissed(state.viewKey);
-
-    if (!shouldShow || !this.localDraft) {
-      banner.style.display = "none";
-      return;
-    }
-
-    const t = this.copy();
-    textEl.textContent = `${t.guestDraftTitle} ${this.localDraft.pageCount} page(s), ${formatBytes(this.localDraft.totalBytes)}.`;
-    banner.style.display = "flex";
-  }
-
   private renderProjectList(): void {
     const list = this.q<HTMLElement>("#nimi-project-list");
     if (!list) return;
@@ -959,7 +862,7 @@ export class NimiMangaStudioController {
     if (this.projects.length === 0) {
       const empty = document.createElement("div");
       empty.className = "nimi-empty-hint";
-      empty.textContent = getNimiSessionState().connected ? t.noProjects : t.connectProjects;
+      empty.textContent = t.noProjects;
       list.appendChild(empty);
       return;
     }
@@ -1007,7 +910,7 @@ export class NimiMangaStudioController {
       }
       const res = await openMangaProjectFromNimiPc(entry.id, loadMode);
       if (res.status === "connection-required") {
-        this.setStatus("nimi-projects-status", "Connect your Nimi PC in Nimi Center first.");
+        this.setStatus("nimi-projects-status", "");
         return;
       }
       if (res.status === "not-found") {
@@ -1027,7 +930,7 @@ export class NimiMangaStudioController {
     try {
       const res = await removeMangaProjectFromNimiPc(entry.id);
       if (res.status === "connection-required") {
-        this.setStatus("nimi-projects-status", "Connect your Nimi PC in Nimi Center first.");
+        this.setStatus("nimi-projects-status", "");
         return;
       }
       await this.refreshProjectsPassive();

@@ -1,4 +1,10 @@
-import type { NimiLocalAppAssetRecord, NimiLocalAppAssetsClient } from "@nimiplatform/sdk/app";
+import {
+  isNimiStorageAlreadyExistsError,
+  isNimiStorageConflictError,
+  isNimiStorageNotFoundError,
+  type NimiLocalAppAssetRecord,
+  type NimiLocalAppAssetsClient
+} from "@nimiplatform/sdk/app";
 import {
   captureCurrentProjectArchive,
   loadProjectArchiveToCanvas,
@@ -7,6 +13,7 @@ import {
   type LocalGuestAutoSaveSummary
 } from "./canvas-bridge";
 import {
+  getNimiSessionState,
   getPassiveNimiScope,
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
@@ -72,24 +79,13 @@ interface CachedArchiveState {
 }
 
 let cachedState: CachedArchiveState | null = null;
-const dismissedGuestPromptViewKeys = new Set<string>();
 
 onNimiSessionCleared(() => {
   cachedState = null;
-  dismissedGuestPromptViewKeys.clear();
 });
 
 export function clearMangaProjectArchiveCache(): void {
   cachedState = null;
-  dismissedGuestPromptViewKeys.clear();
-}
-
-export function isGuestDraftImportDismissed(viewKey: string | null): boolean {
-  return Boolean(viewKey && dismissedGuestPromptViewKeys.has(viewKey));
-}
-
-export function dismissGuestDraftImportPrompt(viewKey: string | null): void {
-  if (viewKey) dismissedGuestPromptViewKeys.add(viewKey);
 }
 
 export function getCachedMangaProjects(): readonly SavedMangaProjectEntry[] {
@@ -135,38 +131,6 @@ function asChunkedStream(bytes: Uint8Array): AsyncIterable<Uint8Array> {
   };
 }
 
-function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const record = error as { code?: unknown; reasonCode?: unknown; status?: unknown; message?: unknown };
-  const text =
-    `${String(record.code ?? "")} ${String(record.reasonCode ?? "")} ${String(record.message ?? "")}`.toLowerCase();
-  return (
-    record.status === 404 ||
-    text.includes("not-found") ||
-    text.includes("not_found") ||
-    text.includes("not found") ||
-    text.includes("enoent") ||
-    text.includes("missing")
-  );
-}
-
-function isConflictError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const record = error as { code?: unknown; reasonCode?: unknown; status?: unknown; message?: unknown };
-  const text =
-    `${String(record.code ?? "")} ${String(record.reasonCode ?? "")} ${String(record.message ?? "")}`.toLowerCase();
-  return (
-    record.status === 409 ||
-    record.status === 412 ||
-    text.includes("conflict") ||
-    text.includes("precondition") ||
-    text.includes("already_exists") ||
-    text.includes("already exists") ||
-    text.includes("sha256") ||
-    text.includes("mismatch")
-  );
-}
-
 function parseArchiveIndex(bytes: Uint8Array): MangaProjectArchiveIndex {
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   if (!parsed || typeof parsed !== "object" || (parsed as { format?: unknown }).format !== MANGA_ARCHIVE_FORMAT) {
@@ -186,7 +150,7 @@ async function readIndex(
     const read = await readAssetBytes(assets, MANGA_ARCHIVE_INDEX_PATH);
     return { index: parseArchiveIndex(read.bytes), sha256: read.asset.sha256 };
   } catch (error) {
-    if (isNotFoundError(error)) return { index: null, sha256: null };
+    if (isNimiStorageNotFoundError(error)) return { index: null, sha256: null };
     throw error;
   }
 }
@@ -248,7 +212,9 @@ async function commitIndexUpdate(
       }
       return { index: nextIndex, sha256: record.sha256 };
     } catch (error) {
-      if (attempt === 0 && isConflictError(error)) continue;
+      if (attempt === 0 && (isNimiStorageConflictError(error) || isNimiStorageAlreadyExistsError(error))) {
+        continue;
+      }
       throw error;
     }
   }
@@ -266,6 +232,10 @@ export async function listSavedMangaProjectsPassive(): Promise<{
 }> {
   const scope = getPassiveNimiScope();
   if (!scope) {
+    const retainedViewKey = getNimiSessionState().viewKey;
+    if (retainedViewKey && cachedState?.viewKey === retainedViewKey) {
+      return { connected: false, viewKey: retainedViewKey, entries: [...cachedState.entries] };
+    }
     cachedState = null;
     return { connected: false, viewKey: null, entries: [] };
   }
@@ -423,7 +393,13 @@ export async function loadMangaProjectBytesFromNimiPc(entryId: string): Promise<
   const entry = index?.entries.find(item => item.id === entryId);
   if (!entry) return { status: "not-found" };
 
-  const read = await readAssetBytes(assets, entry.assetPath);
+  let read: { asset: NimiLocalAppAssetRecord; bytes: Uint8Array };
+  try {
+    read = await readAssetBytes(assets, entry.assetPath);
+  } catch (error) {
+    if (isNimiStorageNotFoundError(error)) return { status: "not-found" };
+    throw error;
+  }
   const actualSha = await computePrefixedSha256(read.bytes);
   if (actualSha !== entry.sha256) {
     throw new Error(

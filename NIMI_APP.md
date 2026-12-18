@@ -22,7 +22,7 @@ All AI routing and credentials are managed in Nimi Center on your Nimi PC. This 
 
 - **Guest preview (before connecting Nimi):** Canvas work, local `.lz4` / PNG / SVG exports, settings, and browser auto-save (`IndexedDB` via `localforage`) stay strictly on your local browser. Nothing is uploaded to Nimi PC until you connect and save explicitly.
 - **Nimi PC Saved Manga Projects (when connected):** Saving a project writes the full compressed multi-page archive (including embedded panel images, layers, speech bubbles, and history) to Nimi PC Runtime managed asset storage (`storage.assets`) with SHA-256 verification and an atomic index (`manga-editor-desu/v1/projects-index.json`), avoiding 256 KiB JSON document limits.
-- **Guest-draft isolation:** Browser auto-saves are never silently merged into an authenticated account's Nimi PC project archive. When connected while a local browser auto-save exists, you can explicitly choose to import that draft into Nimi PC Projects or keep it local.
+- **Guest-draft isolation:** Browser auto-saves stay strictly in your local browser and are never silently merged into an authenticated account's Nimi PC project archive; use **Save to Nimi PC** explicitly whenever you want to archive your active project to your Nimi PC.
 - **Sign-out, revocation, or account switch:** Active AI streams and image generation jobs are canceled immediately, temporary artwork previews are revoked, and cached authenticated Nimi PC project listings are cleared from memory.
 
 ## Known limitations

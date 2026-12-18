@@ -1,4 +1,4 @@
-import type { NimiAppScope, NimiShellElement } from "@nimiplatform/app-shell";
+import type { NimiAppScope, NimiScopeChangeReason, NimiShellElement, NimiShellSlotState } from "@nimiplatform/app-shell";
 import type { NimiLocalAppAssetRecord, NimiLocalAppScenarioJob } from "@nimiplatform/sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generatePanelArtwork } from "./artist-client";
@@ -11,10 +11,8 @@ import {
 import {
   clearMangaProjectArchiveCache,
   computePrefixedSha256,
-  dismissGuestDraftImportPrompt,
   getCachedMangaProjects,
   importGuestAutoSaveDraftToNimiPc,
-  isGuestDraftImportDismissed,
   listSavedMangaProjectsPassive,
   loadMangaProjectBytesFromNimiPc,
   MANGA_ARCHIVE_INDEX_PATH,
@@ -25,6 +23,7 @@ import {
   attachNimiShell,
   getNimiSessionState,
   initNimiLifecycle,
+  isSlotConfiguredAndReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   resetNimiLifecycleForTests,
   setRequireRuntimeOverride
@@ -38,15 +37,23 @@ interface FakeAssetEntry {
   mediaType: string;
 }
 
-function createFakeShell(initialScope: NimiAppScope | null = null): {
+function createFakeShell(
+  initialScope: NimiAppScope | null = null,
+  slotStates: Record<string, NimiShellSlotState | null> = {}
+): {
   shell: NimiShellElement;
-  setScope: (next: NimiAppScope | null) => void;
+  setScope: (
+    next: NimiAppScope | null,
+    options?: { retained?: boolean; reason?: NimiScopeChangeReason; viewKey?: string | null }
+  ) => void;
+  setSlotState: (slotId: string, state: NimiShellSlotState | null) => void;
   dispatch: (type: string, detail?: unknown) => void;
 } {
+  const slots = new Map<string, NimiShellSlotState | null>(Object.entries(slotStates));
   const el = document.createElement("nimi-shell") as unknown as {
     scope: NimiAppScope | null;
     snapshot: unknown;
-    getSlotState: (slotId: string) => null;
+    getSlotState: (slotId: string) => NimiShellSlotState | null;
     dispatchEvent: (event: Event) => boolean;
     addEventListener: HTMLElement["addEventListener"];
   };
@@ -60,23 +67,36 @@ function createFakeShell(initialScope: NimiAppScope | null = null): {
         identity: { status: "signed-out" },
         pendingRevocation: false
       };
-  el.getSlotState = () => null;
+  el.getSlotState = (slotId: string) => slots.get(slotId) ?? null;
   document.body.appendChild(el as unknown as HTMLElement);
 
   return {
     shell: el as unknown as NimiShellElement,
-    setScope(next) {
+    setScope(next, options = {}) {
+      const retained = options.retained ?? false;
+      const reason: NimiScopeChangeReason =
+        options.reason ?? (next ? "connected" : retained ? "transient-disconnect" : "signed-out");
+      const viewKey = options.viewKey !== undefined ? options.viewKey : (next?.viewKey ?? null);
       el.scope = next;
-      el.snapshot = next
-        ? {
-            identity: { status: "signed-in", user: { displayName: "Manga Artist", handle: "artist" } },
-            pendingRevocation: false
-          }
-        : {
-            identity: { status: "signed-out" },
-            pendingRevocation: false
-          };
-      el.dispatchEvent(new CustomEvent("nimi:scope-change", { detail: { scope: next } }));
+      el.snapshot =
+        next || retained
+          ? {
+              identity: { status: "signed-in", user: { displayName: "Manga Artist", handle: "artist" } },
+              pendingRevocation: false
+            }
+          : {
+              identity: { status: "signed-out" },
+              pendingRevocation: false
+            };
+      el.dispatchEvent(
+        new CustomEvent("nimi:scope-change", {
+          detail: { scope: next, viewKey, retained, reason }
+        })
+      );
+    },
+    setSlotState(slotId, state) {
+      slots.set(slotId, state);
+      el.dispatchEvent(new CustomEvent("nimi:slot-change", { detail: { slotId, slot: state } }));
     },
     dispatch(type, detail) {
       el.dispatchEvent(new CustomEvent(type, { detail }));
@@ -158,10 +178,16 @@ function createInMemoryAssetsClient() {
       const existing = files.get(input.relativePath);
       if (input.expectedSha256 !== undefined) {
         if (!existing || existing.sha256 !== input.expectedSha256) {
-          throw Object.assign(new Error("Precondition failed: sha256 mismatch"), { status: 412 });
+          throw Object.assign(new Error("Precondition failed: sha256 mismatch"), {
+            code: "precondition-failed",
+            reasonCode: "APP_STORAGE_PRECONDITION_FAILED"
+          });
         }
       } else if (input.overwrite === false && existing) {
-        throw Object.assign(new Error("Asset already exists"), { status: 409 });
+        throw Object.assign(new Error("Asset already exists"), {
+          code: "already-exists",
+          reasonCode: "APP_STORAGE_ENTRY_ALREADY_EXISTS"
+        });
       }
 
       const { bytes, wasAsyncIterable } = await collectBody(input.body);
@@ -186,7 +212,10 @@ function createInMemoryAssetsClient() {
     async read(input: { relativePath: string }) {
       const entry = files.get(input.relativePath);
       if (!entry) {
-        throw Object.assign(new Error("Asset not found"), { status: 404, code: "NOT_FOUND" });
+        throw Object.assign(new Error("Asset not found"), {
+          code: "not-found",
+          reasonCode: "APP_STORAGE_ENTRY_NOT_FOUND"
+        });
       }
       const record: NimiLocalAppAssetRecord = {
         relativePath: input.relativePath,
@@ -277,21 +306,73 @@ afterEach(() => {
 });
 
 describe("Manga Editor Desu! Nimi Integration", () => {
-  describe("Guest-preview passive startup", () => {
-    it("attaches passively to <nimi-shell> without invoking requireNimiRuntime or opening Nimi Center", async () => {
+  describe("Guest-preview passive startup & non-intrusive chrome", () => {
+    it("attaches passively to <nimi-shell> without invoking requireNimiRuntime or mounting nag banners", async () => {
       const requireSpy = vi.fn();
       setRequireRuntimeOverride(requireSpy);
       createFakeShell(null);
 
       initNimiLifecycle();
+      const studio = new NimiMangaStudioController();
+      studio.mount();
+      try {
+        expect(getNimiSessionState().nimiMode).toBe(true);
+        expect(getNimiSessionState().connected).toBe(false);
+        expect(requireSpy).not.toHaveBeenCalled();
 
-      expect(getNimiSessionState().nimiMode).toBe(true);
-      expect(getNimiSessionState().connected).toBe(false);
-      expect(requireSpy).not.toHaveBeenCalled();
+        // Drawer mounts closed and contains no intrusive status/guest-draft import banners.
+        const drawer = document.getElementById("nimi-manga-studio-drawer");
+        expect(drawer?.getAttribute("aria-hidden")).toBe("true");
+        expect(document.getElementById("nimi-projects-connection-banner")).toBeNull();
+        expect(document.getElementById("nimi-guest-draft-banner")).toBeNull();
 
-      const passiveList = await listSavedMangaProjectsPassive();
-      expect(passiveList).toEqual({ connected: false, viewKey: null, entries: [] });
-      expect(requireSpy).not.toHaveBeenCalled();
+        const passiveList = await listSavedMangaProjectsPassive();
+        expect(passiveList).toEqual({ connected: false, viewKey: null, entries: [] });
+        expect(requireSpy).not.toHaveBeenCalled();
+      } finally {
+        studio.unmount();
+      }
+    });
+
+    it("evaluates AI slot readiness via official isNimiSlotReady helper", () => {
+      const { shell, setSlotState } = createFakeShell(null, {
+        writer: {
+          slotId: "writer",
+          capabilityContract: "text.generate",
+          label: "AI Manga Script & Dialogue",
+          modelName: "qwen2.5",
+          source: "local",
+          posture: "local-configured",
+          ready: true
+        },
+        artist: {
+          slotId: "artist",
+          capabilityContract: "image.generate",
+          label: "AI Panel Artwork",
+          modelName: "",
+          source: "unset",
+          posture: "unset",
+          ready: false
+        }
+      });
+
+      attachNimiShell(shell);
+      expect(getNimiSessionState().slotModels.writer?.ready).toBe(true);
+      expect(getNimiSessionState().slotModels.artist?.ready).toBe(false);
+      expect(isSlotConfiguredAndReady("writer")).toBe(true);
+      expect(isSlotConfiguredAndReady("artist")).toBe(false);
+
+      setSlotState("artist", {
+        slotId: "artist",
+        capabilityContract: "image.generate",
+        label: "AI Panel Artwork",
+        modelName: "flux-schnell",
+        source: "cloud",
+        posture: "cloud-configured",
+        ready: true
+      });
+      expect(getNimiSessionState().slotModels.artist?.ready).toBe(true);
+      expect(isSlotConfiguredAndReady("artist")).toBe(true);
     });
   });
 
@@ -701,35 +782,253 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       expect(mem.files.has(saved1.entry.assetPath)).toBe(false);
     });
 
-    it("clears cached projects and dismissed guest prompts on nimi:scope-change (null) and account switch", async () => {
+    it("preserves active canvas, speech bubbles, and retained cache on transient disconnect; clears private archive cache only on explicit sign-out/revocation or account switch", async () => {
       const memA = createInMemoryAssetsClient();
-      const { scope: scopeA } = createFakeScope("acct-A", { assets: memA.assets });
+      const cancelStreamSpy = vi.fn().mockResolvedValue(undefined);
+      let releaseStream!: () => void;
+      const waitStream = new Promise<void>(resolve => {
+        releaseStream = resolve;
+      });
+      const streamTurn = vi.fn(async () => ({
+        cancel: cancelStreamSpy,
+        async *[Symbol.asyncIterator]() {
+          yield { type: "delta", text: "Draft line..." };
+          await waitStream;
+          yield { type: "completed", finishReason: "stop" };
+        }
+      }));
+
+      const { scope: scopeA } = createFakeScope("acct-A", { assets: memA.assets, streamTurn });
       const { scope: scopeB } = createFakeScope("acct-B");
       const { shell, setScope } = createFakeShell(scopeA);
+
+      // Simulate active Fabric.js manga canvas with a panel and speech bubble.
+      const canvasObjects = [
+        { type: "polygon", isPanel: true, set: vi.fn() },
+        { type: "textbox", text: "Don't wipe my speech bubble!", set: vi.fn() }
+      ];
+      const clearAllPagesSpy = vi.fn();
+      const win = window as unknown as Record<string, unknown>;
+      win.canvas = {
+        width: 750,
+        height: 1050,
+        getObjects: () => canvasObjects,
+        getActiveObject: () => null,
+        setActiveObject: vi.fn(),
+        add: vi.fn(),
+        renderAll: vi.fn(),
+        requestRenderAll: vi.fn()
+      };
+      win.clearAllProjectPages = clearAllPagesSpy;
+
       attachNimiShell(shell);
       setRequireRuntimeOverride(async () => ({ ok: true, scope: scopeA }));
 
-      await saveMangaProjectBytesToNimiPc({
-        name: "Account A Comic",
-        bytes: new Uint8Array([10, 20, 30]),
+      const studio = new NimiMangaStudioController();
+      studio.mount();
+      try {
+        await saveMangaProjectBytesToNimiPc({
+          name: "Account A Comic",
+          bytes: new Uint8Array([10, 20, 30]),
+          payloadFormat: "lz4",
+          pageCount: 1,
+          canvasWidth: 750,
+          canvasHeight: 1050
+        });
+        expect(getCachedMangaProjects().length).toBe(1);
+
+        // Start an in-flight AI writer stream before transient disconnect.
+        const turnPromise = streamMangaWriterTurn({
+          mode: "dialogue",
+          prompt: "Cliffhanger line",
+          includeCanvasContext: false,
+          onDelta: vi.fn()
+        });
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        // 1. Transient disconnect: aborts active AI stream ONLY — never wipes canvas or private cache.
+        setScope(null, { retained: true, reason: "transient-disconnect", viewKey: "acct-A" });
+        releaseStream();
+        const turnRes = await turnPromise;
+        expect(turnRes.ok).toBe(false);
+        expect(cancelStreamSpy).toHaveBeenCalled();
+
+        expect(getNimiSessionState().connected).toBe(false);
+        expect(getNimiSessionState().viewKey).toBe("acct-A");
+        expect(getCachedMangaProjects().length).toBe(1);
+        expect(clearAllPagesSpy).not.toHaveBeenCalled();
+        expect(readCanvasContext().existingDialogues).toEqual(["Don't wipe my speech bubble!"]);
+
+        // 2. Explicit sign-out: clears private Nimi PC project archive cache while still preserving canvas & speech bubbles.
+        setScope(null, { retained: false, reason: "signed-out", viewKey: null });
+        expect(getNimiSessionState().connected).toBe(false);
+        expect(getNimiSessionState().viewKey).toBeNull();
+        expect(getCachedMangaProjects().length).toBe(0);
+        expect(clearAllPagesSpy).not.toHaveBeenCalled();
+        expect(readCanvasContext().existingDialogues).toEqual(["Don't wipe my speech bubble!"]);
+
+        // 3. Reconnect as Account A, save again, then switch to Account B -> Account A cache cleared immediately.
+        setScope(scopeA, { retained: false, reason: "connected", viewKey: "acct-A" });
+        await saveMangaProjectBytesToNimiPc({
+          name: "Account A Comic v2",
+          bytes: new Uint8Array([40, 50, 60]),
+          payloadFormat: "lz4",
+          pageCount: 1,
+          canvasWidth: 750,
+          canvasHeight: 1050
+        });
+        expect(getCachedMangaProjects().length).toBe(2);
+
+        setScope(scopeB, { retained: false, reason: "connected", viewKey: "acct-B" });
+        expect(getCachedMangaProjects().length).toBe(0);
+        expect(readCanvasContext().existingDialogues).toEqual(["Don't wipe my speech bubble!"]);
+      } finally {
+        studio.unmount();
+        delete win.clearAllProjectPages;
+      }
+    });
+
+    it("handles official SDK storage not-found errors across Electron and gRPC/remote carriers and rethrows unexpected failures", async () => {
+      // Electron BridgeError hyphenated code ('not-found')
+      const electronNotFoundAssets = {
+        stat: vi.fn(),
+        list: vi.fn(),
+        write: vi.fn(),
+        remove: vi.fn(),
+        read: vi.fn().mockRejectedValue(Object.assign(new Error("Missing"), { code: "not-found" }))
+      };
+      const { scope: scopeElectron } = createFakeScope("acct-electron", {
+        assets: electronNotFoundAssets as unknown as ReturnType<typeof createInMemoryAssetsClient>["assets"]
+      });
+      const { shell: shellElectron } = createFakeShell(scopeElectron);
+      attachNimiShell(shellElectron);
+
+      const electronRes = await listSavedMangaProjectsPassive();
+      expect(electronRes).toEqual({ connected: true, viewKey: "acct-electron", entries: [] });
+
+      // Remote / gRPC APP_STORAGE_ENTRY_NOT_FOUND
+      resetNimiLifecycleForTests();
+      clearMangaProjectArchiveCache();
+      const grpcNotFoundAssets = {
+        stat: vi.fn(),
+        list: vi.fn(),
+        write: vi.fn(),
+        remove: vi.fn(),
+        read: vi.fn().mockRejectedValue(Object.assign(new Error("Missing"), { reasonCode: "APP_STORAGE_ENTRY_NOT_FOUND" }))
+      };
+      const { scope: scopeGrpc } = createFakeScope("acct-grpc", {
+        assets: grpcNotFoundAssets as unknown as ReturnType<typeof createInMemoryAssetsClient>["assets"]
+      });
+      const { shell: shellGrpc } = createFakeShell(scopeGrpc);
+      attachNimiShell(shellGrpc);
+
+      const grpcRes = await listSavedMangaProjectsPassive();
+      expect(grpcRes).toEqual({ connected: true, viewKey: "acct-grpc", entries: [] });
+
+      // Unrelated storage error must NOT be swallowed as not-found.
+      resetNimiLifecycleForTests();
+      clearMangaProjectArchiveCache();
+      const brokenAssets = {
+        stat: vi.fn(),
+        list: vi.fn(),
+        write: vi.fn(),
+        remove: vi.fn(),
+        read: vi.fn().mockRejectedValue(Object.assign(new Error("Disk I/O failure"), { code: "INTERNAL" }))
+      };
+      const { scope: scopeBroken } = createFakeScope("acct-broken", {
+        assets: brokenAssets as unknown as ReturnType<typeof createInMemoryAssetsClient>["assets"]
+      });
+      const { shell: shellBroken } = createFakeShell(scopeBroken);
+      attachNimiShell(shellBroken);
+
+      await expect(listSavedMangaProjectsPassive()).rejects.toThrow(/Disk I\/O failure/);
+
+      // Index CAS retries once on official conflict error (APP_STORAGE_PRECONDITION_FAILED).
+      resetNimiLifecycleForTests();
+      clearMangaProjectArchiveCache();
+      const mem = createInMemoryAssetsClient();
+      let injectedConflict = false;
+      const flakyAssets = {
+        ...mem.assets,
+        async write(input: Parameters<typeof mem.assets.write>[0]) {
+          if (input.relativePath === MANGA_ARCHIVE_INDEX_PATH && !injectedConflict) {
+            injectedConflict = true;
+            throw Object.assign(new Error("Concurrent edit"), {
+              reasonCode: "APP_STORAGE_PRECONDITION_FAILED"
+            });
+          }
+          return mem.assets.write(input);
+        }
+      };
+      const { scope: scopeRetry } = createFakeScope("acct-retry", {
+        assets: flakyAssets as unknown as ReturnType<typeof createInMemoryAssetsClient>["assets"]
+      });
+      setRequireRuntimeOverride(async () => ({ ok: true, scope: scopeRetry }));
+      const retrySaved = await saveMangaProjectBytesToNimiPc({
+        name: "Conflict Retry Comic",
+        bytes: new Uint8Array([9, 8, 7]),
         payloadFormat: "lz4",
         pageCount: 1,
         canvasWidth: 750,
         canvasHeight: 1050
       });
-      dismissGuestDraftImportPrompt("acct-A");
-      expect(getCachedMangaProjects().length).toBe(1);
-      expect(isGuestDraftImportDismissed("acct-A")).toBe(true);
+      expect(retrySaved.status).toBe("saved");
+      expect(injectedConflict).toBe(true);
+    });
 
-      // Switch to account B -> Account A cache & prompt state cleared immediately.
-      setScope(scopeB);
-      expect(getCachedMangaProjects().length).toBe(0);
-      expect(isGuestDraftImportDismissed("acct-A")).toBe(false);
+    it("returns quietly without redundant error notices when requireNimiRuntime reports connection-required", async () => {
+      const toastSpy = vi.fn();
+      const toastErrorSpy = vi.fn();
+      const win = window as unknown as Record<string, unknown>;
+      win.createToast = toastSpy;
+      win.createToastError = toastErrorSpy;
 
-      // Disconnect -> scope null clears state cleanly.
-      setScope(null);
-      expect(getNimiSessionState().connected).toBe(false);
-      expect(getCachedMangaProjects().length).toBe(0);
+      setRequireRuntimeOverride(async opts => ({
+        ok: false,
+        reason: "disconnected",
+        reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+        prompted: true,
+        ...(opts?.slotId ? { slotId: opts.slotId } : {})
+      }));
+
+      const studio = new NimiMangaStudioController();
+      studio.mount();
+      try {
+        studio.open("writer");
+        const promptEl = document.getElementById("nimi-writer-prompt") as HTMLTextAreaElement;
+        promptEl.value = "Write a tense rooftop exchange";
+        (document.getElementById("nimi-writer-run-btn") as HTMLButtonElement).click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        const writerStatus = document.getElementById("nimi-writer-status");
+        expect(writerStatus?.textContent).toBe("");
+        expect(writerStatus?.classList.contains("is-error")).toBe(false);
+
+        studio.selectTab("artist");
+        const artPromptEl = document.getElementById("nimi-art-prompt") as HTMLTextAreaElement;
+        artPromptEl.value = "Rainy shonen duel";
+        (document.getElementById("nimi-art-run-btn") as HTMLButtonElement).click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        const artStatus = document.getElementById("nimi-art-status");
+        expect(artStatus?.textContent).toBe("");
+        expect(artStatus?.classList.contains("is-error")).toBe(false);
+
+        studio.selectTab("projects");
+        (document.getElementById("nimi-project-save-btn") as HTMLButtonElement).click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        const projectsStatus = document.getElementById("nimi-projects-status");
+        expect(projectsStatus?.textContent).toBe("");
+        expect(projectsStatus?.classList.contains("is-error")).toBe(false);
+
+        expect(toastSpy).not.toHaveBeenCalled();
+        expect(toastErrorSpy).not.toHaveBeenCalled();
+      } finally {
+        studio.unmount();
+        delete win.createToast;
+        delete win.createToastError;
+      }
     });
 
     it("isolates guest drafts and only imports when explicitly invoked by the user", async () => {
@@ -771,8 +1070,8 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       document.addEventListener("keydown", docKeydownSpy);
       document.addEventListener("paste", docPasteSpy);
 
+      const studio = new NimiMangaStudioController();
       try {
-        const studio = new NimiMangaStudioController();
         studio.mount();
         studio.open("writer");
 
@@ -787,6 +1086,7 @@ describe("Manga Editor Desu! Nimi Integration", () => {
         expect(docKeydownSpy).not.toHaveBeenCalled();
         expect(docPasteSpy).not.toHaveBeenCalled();
       } finally {
+        studio.unmount();
         document.removeEventListener("keydown", docKeydownSpy);
         document.removeEventListener("paste", docPasteSpy);
       }
