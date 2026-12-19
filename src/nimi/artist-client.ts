@@ -61,6 +61,7 @@ const TERMINAL_JOB_STATUSES = new Set<NimiLocalAppScenarioJob["status"]>([
 interface ImageSlotCapabilities {
   readonly supportedAspectRatios: readonly string[];
   readonly supportedSizes: readonly string[];
+  readonly supportsNegativePrompt?: boolean;
 }
 
 interface ResolvedImageSlotProfile {
@@ -249,10 +250,8 @@ export async function generatePanelArtwork(
     return { ok: false, cancelled: true };
   }
 
-  const dimensions = resolveImageDimensions(
-    await readImageSlotProfile(scope, ARTIST_SLOT_ID),
-    input.aspectRatio ?? "3:4"
-  );
+  const slotProfile = await readImageSlotProfile(scope, ARTIST_SLOT_ID);
+  const dimensions = resolveImageDimensions(slotProfile, input.aspectRatio ?? "3:4");
   if (scope.signal.aborted || input.signal?.aborted) {
     return { ok: false, cancelled: true };
   }
@@ -260,7 +259,10 @@ export async function generatePanelArtwork(
   const spec: NimiLocalAppImageGenerateSpec = {
     type: "image-generate",
     prompt: finalPrompt,
-    negativePrompt: composePanelNegativePrompt(input.negativePrompt, stylePreset),
+    negativePrompt:
+      slotProfile.imageCaps?.supportsNegativePrompt === false
+        ? ""
+        : composePanelNegativePrompt(input.negativePrompt, stylePreset),
     n: 1,
     size: dimensions.size,
     aspectRatio: dimensions.aspectRatio,
