@@ -249,6 +249,7 @@ function createFakeScope(
     streamTurn?: ReturnType<typeof vi.fn>;
     scenarioJobs?: Record<string, unknown>;
     artifacts?: Record<string, unknown>;
+    aiConfig?: Record<string, unknown>;
     assets?: ReturnType<typeof createInMemoryAssetsClient>["assets"];
   } = {}
 ): { scope: NimiAppScope; abortController: AbortController } {
@@ -272,6 +273,7 @@ function createFakeScope(
           read: vi.fn()
         }
       },
+      ...(overrides.aiConfig ? { aiConfig: overrides.aiConfig } : {}),
       storage: {
         assets: inMemory
       }
@@ -566,6 +568,142 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       }
       expect(readArtifact).toHaveBeenCalledWith("art-primary-1");
       expect(progressEvents).toEqual([45, 45, 100]);
+    });
+
+    it("resolves local SD vs cloud image.generate capability profiles and always clears style/quality", async () => {
+      const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const doneJob: NimiLocalAppScenarioJob = {
+        jobId: "job-art-cap",
+        status: "completed",
+        progressPercent: 100,
+        progressCurrentStep: 10,
+        progressTotalSteps: 10,
+        reasonCode: "",
+        reasonDetail: "",
+        artifacts: [
+          {
+            artifactId: "art-cap-1",
+            artifactRole: "primary",
+            mimeType: "image/png",
+            width: 896,
+            height: 1152,
+            bytes: pngBytes
+          }
+        ]
+      } as unknown as NimiLocalAppScenarioJob;
+
+      const runWithProfile = async (
+        aiConfigSnapshot: unknown,
+        input: { aspectRatio?: "1:1" | "3:4" | "16:9"; stylePreset?: "manga-bw" | "anime-color" }
+      ) => {
+        const submit = vi.fn().mockResolvedValue({ job: doneJob });
+        const { scope } = createFakeScope("acct-cap", {
+          aiConfig: { get: vi.fn().mockResolvedValue(aiConfigSnapshot) },
+          scenarioJobs: { submit, subscribe: vi.fn(), get: vi.fn(), cancel: vi.fn().mockResolvedValue({}) }
+        });
+        setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+
+        const res = await generatePanelArtwork({
+          prompt: "Rooftop samurai duel in rain",
+          ...input
+        });
+        expect(res.ok).toBe(true);
+        return submit.mock.calls[0]?.[0];
+      };
+
+      const localSnapshot = {
+        effectiveSelections: [
+          {
+            capabilityContract: "image.generate",
+            resource: {
+              oneofKind: "local",
+              local: {
+                capabilityProfile: {
+                  detail: {
+                    oneofKind: "image",
+                    image: {
+                      supportedAspectRatios: [],
+                      supportedSizes: []
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      };
+
+      const local3x4 = await runWithProfile(localSnapshot, {
+        aspectRatio: "3:4",
+        stylePreset: "manga-bw"
+      });
+      expect(local3x4.size).toBe("896x1152");
+      expect(local3x4.aspectRatio).toBe("");
+      expect(local3x4.style).toBe("");
+      expect(local3x4.quality).toBe("");
+      expect(local3x4.prompt).toContain("Black and white Japanese manga");
+
+      const local1x1 = await runWithProfile(localSnapshot, { aspectRatio: "1:1" });
+      expect(local1x1.size).toBe("1024x1024");
+      expect(local1x1.aspectRatio).toBe("");
+
+      const local16x9 = await runWithProfile(localSnapshot, { aspectRatio: "16:9" });
+      expect(local16x9.size).toBe("1344x768");
+      expect(local16x9.aspectRatio).toBe("");
+
+      const explicitSized = await runWithProfile(
+        {
+          effectiveSelections: [
+            {
+              capabilityContract: "image.generate",
+              capabilityProfile: {
+                detail: {
+                  oneofKind: "image",
+                  image: {
+                    supportedAspectRatios: [],
+                    supportedSizes: ["768x1024", "1024x1024"]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        { aspectRatio: "3:4" }
+      );
+      expect(explicitSized.size).toBe("768x1024");
+      expect(explicitSized.aspectRatio).toBe("");
+
+      const cloudSpec = await runWithProfile(
+        {
+          effectiveSelections: [
+            {
+              capabilityContract: "image.generate",
+              resource: {
+                oneofKind: "cloud",
+                cloud: {
+                  target: {
+                    capabilityProfile: {
+                      detail: {
+                        oneofKind: "image",
+                        image: {
+                          supportedAspectRatios: ["1:1", "3:4", "16:9"],
+                          supportedSizes: ["1K", "2K", "4K"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        { aspectRatio: "3:4", stylePreset: "anime-color" }
+      );
+      expect(cloudSpec.aspectRatio).toBe("3:4");
+      expect(cloudSpec.size).toBe("");
+      expect(cloudSpec.style).toBe("");
+      expect(cloudSpec.quality).toBe("");
+      expect(cloudSpec.prompt).toContain("Vibrant full-color anime");
     });
 
     it("cancels an in-flight panel artwork job when caller aborts", async () => {
