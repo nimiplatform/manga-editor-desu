@@ -87,6 +87,7 @@ export interface MangaEditorGlobals {
   btmShouldSaveCurrentPage?: () => boolean;
   btmUpdateHandleText?: () => void;
   btmGetGuidsSize?: () => number;
+  isProjectBusy?: () => boolean;
   clearAllProjectPages?: () => void;
   multiLoadLz4?: (files: unknown[]) => Promise<string | null>;
   chengeCanvasByGuid?: (guid: string) => Promise<void>;
@@ -147,8 +148,61 @@ export interface LocalGuestAutoSaveSummary {
 
 const FALLBACK_SPEECH_BUBBLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 260"><path d="M200 18 C306 18 382 68 382 128 C382 188 306 236 200 236 C168 236 138 231 112 222 L56 248 L82 204 C40 185 18 158 18 128 C18 68 94 18 200 18 Z" fill="#ffffff" stroke="#000000" stroke-width="6"/></svg>`;
 
+declare const btmProjectsMap: MangaEditorGlobals["btmProjectsMap"] | undefined;
+declare const lz4Compressor: MangaEditorGlobals["lz4Compressor"] | undefined;
+declare const commonProperties: MangaEditorGlobals["commonProperties"] | undefined;
+declare const fontManager: MangaEditorGlobals["fontManager"] | undefined;
+declare const VerticalTextbox: MangaEditorGlobals["VerticalTextbox"] | undefined;
+declare const SpeechBubble: MangaEditorGlobals["SpeechBubble"] | undefined;
+
+const LEXICAL_GLOBAL_READERS: Readonly<Record<string, () => unknown>> = {
+  btmProjectsMap: () => (typeof btmProjectsMap !== "undefined" ? btmProjectsMap : undefined),
+  lz4Compressor: () => (typeof lz4Compressor !== "undefined" ? lz4Compressor : undefined),
+  commonProperties: () => (typeof commonProperties !== "undefined" ? commonProperties : undefined),
+  fontManager: () => (typeof fontManager !== "undefined" ? fontManager : undefined),
+  VerticalTextbox: () => (typeof VerticalTextbox !== "undefined" ? VerticalTextbox : undefined),
+  SpeechBubble: () => (typeof SpeechBubble !== "undefined" ? SpeechBubble : undefined)
+};
+
+function readLexicalGlobal(key: string): unknown {
+  const reader = LEXICAL_GLOBAL_READERS[key];
+  if (!reader) return undefined;
+  try {
+    return reader();
+  } catch {
+    return undefined;
+  }
+}
+
+let cachedGlobalsProxy: MangaEditorGlobals | null = null;
+let cachedGlobalsWindow: Window | null = null;
+
+/**
+ * Resolves Manga Editor Desu!'s classic-script globals. Top-level `var` and `function`
+ * bindings live on `window`, while top-level `const` / `class` bindings (`btmProjectsMap`,
+ * `lz4Compressor`, `commonProperties`, `fontManager`, `VerticalTextbox`, `SpeechBubble`)
+ * live in the browser's global lexical environment and are not properties of `window`.
+ */
 export function getMangaGlobals(): MangaEditorGlobals {
-  return (typeof window !== "undefined" ? (window as unknown as MangaEditorGlobals) : {}) as MangaEditorGlobals;
+  if (typeof window === "undefined") {
+    return {} as MangaEditorGlobals;
+  }
+  if (cachedGlobalsProxy && cachedGlobalsWindow === window) {
+    return cachedGlobalsProxy;
+  }
+  cachedGlobalsWindow = window;
+  cachedGlobalsProxy = new Proxy({} as Record<string, unknown>, {
+    get(_target, prop) {
+      const winRecord = window as unknown as Record<PropertyKey, unknown>;
+      const winVal = Reflect.get(winRecord, prop, winRecord);
+      if (winVal !== undefined) return winVal;
+      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(LEXICAL_GLOBAL_READERS, prop)) {
+        return readLexicalGlobal(prop);
+      }
+      return undefined;
+    }
+  }) as unknown as MangaEditorGlobals;
+  return cachedGlobalsProxy;
 }
 
 export function detectUiLanguage(): "en" | "ja" | "zh" {
@@ -484,6 +538,9 @@ export async function insertArtworkOnCanvas(
  */
 export async function captureCurrentProjectArchive(): Promise<CapturedMangaProject> {
   const g = getMangaGlobals();
+  if (g.isProjectBusy?.()) {
+    throw new Error("A page switch or project load is still in progress. Try saving again in a moment.");
+  }
   const width = Math.round(g.canvas?.width || 750);
   const height = Math.round(g.canvas?.height || 850);
 
@@ -539,6 +596,9 @@ export async function loadProjectArchiveToCanvas(
   mode: "replace" | "append" = "replace"
 ): Promise<{ pageCount: number }> {
   const g = getMangaGlobals();
+  if (g.isProjectBusy?.()) {
+    throw new Error("A page switch or project load is still in progress. Try opening again in a moment.");
+  }
 
   if (format === "lz4") {
     if (
@@ -552,6 +612,9 @@ export async function loadProjectArchiveToCanvas(
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
     const files = await g.lz4Compressor.unLz4FilesByBuffer(copy.buffer);
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error("Saved project archive contains no pages.");
+    }
     if (mode === "replace") {
       g.clearAllProjectPages?.();
     } else if (g.btmShouldSaveCurrentPage?.()) {

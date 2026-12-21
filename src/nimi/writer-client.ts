@@ -170,11 +170,20 @@ export async function streamMangaWriterTurn(
   };
   const feature = featureMap[options.mode];
 
-  const guard = await guardNimiRuntime({
-    feature,
-    action: "ai",
-    slotId: WRITER_SLOT_ID
-  });
+  let guard;
+  try {
+    guard = await guardNimiRuntime({
+      feature,
+      action: "ai",
+      slotId: WRITER_SLOT_ID,
+      ...(options.signal ? { signal: options.signal } : {})
+    });
+  } catch (error) {
+    if (options.signal?.aborted) {
+      return { ok: false, cancelled: true, partialText: "" };
+    }
+    throw error;
+  }
 
   if (!guard.ok) {
     if (isNimiConnectionRequiredResult(guard)) {

@@ -3,8 +3,11 @@ import type { NimiLocalAppAssetRecord, NimiLocalAppScenarioJob } from "@nimiplat
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generatePanelArtwork } from "./artist-client";
 import {
+  captureCurrentProjectArchive,
+  getMangaGlobals,
   insertArtworkOnCanvas,
   insertTextBubbleOnCanvas,
+  loadProjectArchiveToCanvas,
   readCanvasContext,
   uint8ArrayToDataUrl
 } from "./canvas-bridge";
@@ -179,8 +182,8 @@ function createInMemoryAssetsClient() {
       if (input.expectedSha256 !== undefined) {
         if (!existing || existing.sha256 !== input.expectedSha256) {
           throw Object.assign(new Error("Precondition failed: sha256 mismatch"), {
-            code: "precondition-failed",
-            reasonCode: "APP_STORAGE_PRECONDITION_FAILED"
+            code: "content-conflict",
+            reasonCode: "APP_STORAGE_CONTENT_CONFLICT"
           });
         }
       } else if (input.overwrite === false && existing) {
@@ -300,6 +303,15 @@ beforeEach(() => {
   delete win.parseSvg;
   delete win.SpeechBubble;
   delete win.lz4Compressor;
+  delete win.btmProjectsMap;
+  delete win.btmSaveProjectFile;
+  delete win.btmShouldSaveCurrentPage;
+  delete win.btmUpdateHandleText;
+  delete win.clearAllProjectPages;
+  delete win.multiLoadLz4;
+  delete win.chengeCanvasByGuid;
+  delete win.UnsavedGuard;
+  delete win.isProjectBusy;
   win.__NIMI_MODE__ = true;
 });
 
@@ -375,6 +387,24 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       });
       expect(getNimiSessionState().slotModels.artist?.ready).toBe(true);
       expect(isSlotConfiguredAndReady("artist")).toBe(true);
+    });
+
+    it("hydrates session and slot state on nimi:ready when static <nimi-shell> upgrades after initial mount", () => {
+      const { shell, dispatch } = createFakeShell(null);
+      attachNimiShell(shell);
+      expect(getNimiSessionState().connected).toBe(false);
+
+      const { scope } = createFakeScope("acct-hydrated");
+      (shell as unknown as { scope: NimiAppScope | null }).scope = scope;
+      (shell as unknown as { snapshot: unknown }).snapshot = {
+        identity: { status: "signed-in", user: { displayName: "Hydrated Artist" } },
+        pendingRevocation: false
+      };
+      dispatch("nimi:ready");
+
+      expect(getNimiSessionState().connected).toBe(true);
+      expect(getNimiSessionState().viewKey).toBe("acct-hydrated");
+      expect(getNimiSessionState().accountLabel).toBe("Hydrated Artist");
     });
   });
 
@@ -851,6 +881,115 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       expect(receivedUrl.startsWith("data:image/png;base64,")).toBe(true);
       expect(putImageInFrame).toHaveBeenCalledTimes(1);
     });
+
+    it("preserves canvas, panel selection, and unsaved edits when artist slot is unconfigured or generation is cancelled", async () => {
+      const panelObj = { isPanel: true, left: 40, top: 40, width: 240, height: 320, scaleX: 1, scaleY: 1, set: vi.fn() };
+      const textObj = { type: "textbox", text: "Unsaved manual lettering", set: vi.fn() };
+      const canvasObjects = [panelObj, textObj];
+      const clearAllPagesSpy = vi.fn();
+      const markSavedSpy = vi.fn();
+
+      const win = window as unknown as Record<string, unknown>;
+      win.canvas = {
+        width: 750,
+        height: 1050,
+        getObjects: () => canvasObjects,
+        getActiveObject: () => panelObj,
+        setActiveObject: vi.fn(),
+        add: vi.fn(),
+        renderAll: vi.fn(),
+        requestRenderAll: vi.fn()
+      };
+      win.isPanel = (obj: { isPanel?: boolean }) => Boolean(obj?.isPanel);
+      win.clearAllProjectPages = clearAllPagesSpy;
+      win.UnsavedGuard = { markSaved: markSavedSpy, isDirty: () => true };
+
+      setRequireRuntimeOverride(async opts => ({
+        ok: false,
+        reason: "slot-unconfigured",
+        reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+        prompted: true,
+        slotId: opts?.slotId
+      }));
+
+      const studio = new NimiMangaStudioController();
+      studio.mount();
+      try {
+        studio.open("artist");
+        (document.getElementById("nimi-art-prompt") as HTMLTextAreaElement).value = "Heroic pose";
+        (document.getElementById("nimi-art-run-btn") as HTMLButtonElement).click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        expect(clearAllPagesSpy).not.toHaveBeenCalled();
+        expect(markSavedSpy).not.toHaveBeenCalled();
+        expect(readCanvasContext().existingDialogues).toEqual(["Unsaved manual lettering"]);
+        expect(readCanvasContext().hasSelectedPanel).toBe(true);
+        expect((win.canvas as { getActiveObject: () => unknown }).getActiveObject()).toBe(panelObj);
+      } finally {
+        studio.unmount();
+      }
+    });
+
+    it("captures and restores multi-page LZ4 archives via native pipeline without wiping pages on invalid archives", async () => {
+      const page1Blob = new Blob([new Uint8Array([1, 2, 3, 4])]);
+      const page2Blob = new Blob([new Uint8Array([5, 6, 7, 8])]);
+      const pagesMap = new Map<string, { blob?: Blob }>([
+        ["page-1", { blob: page1Blob }],
+        ["page-2", { blob: page2Blob }]
+      ]);
+      const clearAllSpy = vi.fn();
+      const changeGuidSpy = vi.fn().mockResolvedValue(undefined);
+      const updateHandleSpy = vi.fn();
+      const markSavedSpy = vi.fn();
+      const multiLoadSpy = vi.fn().mockResolvedValue("page-1");
+
+      const win = window as unknown as Record<string, unknown>;
+      win.canvas = {
+        width: 800,
+        height: 1120,
+        getObjects: () => [],
+        getActiveObject: () => null,
+        setActiveObject: vi.fn(),
+        add: vi.fn(),
+        renderAll: vi.fn(),
+        requestRenderAll: vi.fn()
+      };
+      win.btmProjectsMap = pagesMap;
+      win.btmSaveProjectFile = vi.fn().mockResolvedValue(undefined);
+      win.btmUpdateHandleText = updateHandleSpy;
+      win.clearAllProjectPages = clearAllSpy;
+      win.multiLoadLz4 = multiLoadSpy;
+      win.chengeCanvasByGuid = changeGuidSpy;
+      win.UnsavedGuard = { markSaved: markSavedSpy, isDirty: () => false };
+      win.lz4Compressor = {
+        mergeLz4Blobs: vi.fn(async (blobs: Blob[]) => new Blob(blobs)),
+        unLz4FilesByBuffer: vi.fn(async (buf: ArrayBuffer) =>
+          buf.byteLength === 0 ? [] : [{ name: "0.lz4", data: new Uint8Array(buf) }]
+        )
+      };
+
+      const captured = await captureCurrentProjectArchive();
+      expect(captured.format).toBe("lz4");
+      expect(captured.pageCount).toBe(2);
+      expect(captured.bytes.byteLength).toBe(8);
+
+      // Corrupted/empty LZ4 archive must throw BEFORE clearing existing pages.
+      await expect(loadProjectArchiveToCanvas(new Uint8Array(0), "lz4", "replace")).rejects.toThrow(/no pages/i);
+      expect(clearAllSpy).not.toHaveBeenCalled();
+
+      // Valid LZ4 archive restores cleanly and marks saved.
+      const restored = await loadProjectArchiveToCanvas(captured.bytes, "lz4", "replace");
+      expect(clearAllSpy).toHaveBeenCalledTimes(1);
+      expect(multiLoadSpy).toHaveBeenCalledTimes(1);
+      expect(changeGuidSpy).toHaveBeenCalledWith("page-1");
+      expect(updateHandleSpy).toHaveBeenCalledTimes(1);
+      expect(markSavedSpy).toHaveBeenCalledTimes(1);
+      expect(restored.pageCount).toBe(2);
+
+      // Verify getMangaGlobals resolves global lexical bindings (such as classic-script `const` declarations).
+      const g = getMangaGlobals();
+      expect(g.btmProjectsMap).toBe(pagesMap);
+    });
   });
 
   describe("Nimi PC Saved Manga Projects (storage.assets) & Guest Isolation", () => {
@@ -1081,7 +1220,7 @@ describe("Manga Editor Desu! Nimi Integration", () => {
 
       await expect(listSavedMangaProjectsPassive()).rejects.toThrow(/Disk I\/O failure/);
 
-      // Index CAS retries once on official conflict error (APP_STORAGE_PRECONDITION_FAILED).
+      // Index CAS retries once on official conflict error (APP_STORAGE_CONTENT_CONFLICT).
       resetNimiLifecycleForTests();
       clearMangaProjectArchiveCache();
       const mem = createInMemoryAssetsClient();
@@ -1092,7 +1231,7 @@ describe("Manga Editor Desu! Nimi Integration", () => {
           if (input.relativePath === MANGA_ARCHIVE_INDEX_PATH && !injectedConflict) {
             injectedConflict = true;
             throw Object.assign(new Error("Concurrent edit"), {
-              reasonCode: "APP_STORAGE_PRECONDITION_FAILED"
+              reasonCode: "APP_STORAGE_CONTENT_CONFLICT"
             });
           }
           return mem.assets.write(input);

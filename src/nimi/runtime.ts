@@ -284,6 +284,14 @@ export function attachNimiShell(shell: NimiShellElement): void {
   isolateShellKeyboardEvents(shell);
   syncFromShell(shell);
 
+  attachNimiShellListeners(shell);
+}
+
+function attachNimiShellListeners(shell: NimiShellElement): void {
+  shell.addEventListener("nimi:ready", () => {
+    syncFromShell(shell);
+  });
+
   shell.addEventListener("nimi:slot-change", () => {
     emitState({ ...sessionState, slotModels: readSlotModels(shell) });
   });

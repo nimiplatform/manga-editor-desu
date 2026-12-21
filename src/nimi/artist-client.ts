@@ -232,11 +232,20 @@ export async function generatePanelArtwork(
   if (!finalPrompt) throw new Error("Please enter a panel artwork prompt.");
 
   const feature = "AI Panel Artwork Generator";
-  const guard = await guardNimiRuntime({
-    feature,
-    action: "ai",
-    slotId: ARTIST_SLOT_ID
-  });
+  let guard;
+  try {
+    guard = await guardNimiRuntime({
+      feature,
+      action: "ai",
+      slotId: ARTIST_SLOT_ID,
+      ...(input.signal ? { signal: input.signal } : {})
+    });
+  } catch (error) {
+    if (input.signal?.aborted) {
+      return { ok: false, cancelled: true };
+    }
+    throw error;
+  }
 
   if (!guard.ok) {
     if (isNimiConnectionRequiredResult(guard)) {

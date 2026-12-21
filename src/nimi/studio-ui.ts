@@ -110,7 +110,7 @@ const COPY: Record<"en" | "ja" | "zh", StudioCopy> = {
   ja: {
     title: "Nimi AI 漫画スタジオ",
     tabWriter: "脚本・セリフ",
-    tabArtist: "コマ插画",
+    tabArtist: "コマ挿画",
     tabProjects: "Nimi PC",
     writerSlot: "脚本・翻訳モデル",
     artistSlot: "画像モデル（任意）",
@@ -204,12 +204,14 @@ export class NimiMangaStudioController {
   private latestArtwork: { bytes: Uint8Array; mimeType: string; objectUrl: string } | null = null;
   private projects: SavedMangaProjectEntry[] = [];
   private mounted = false;
+  private domAbort: AbortController | null = null;
   private unsubSession: (() => void) | null = null;
   private unsubCleared: (() => void) | null = null;
 
   mount(): void {
     if (this.mounted || typeof document === "undefined") return;
     this.mounted = true;
+    this.domAbort = new AbortController();
 
     const drawer = document.createElement("aside");
     drawer.id = "nimi-manga-studio-drawer";
@@ -240,6 +242,8 @@ export class NimiMangaStudioController {
   unmount(): void {
     this.writerAbort?.abort();
     this.artistAbort?.abort();
+    this.domAbort?.abort();
+    this.domAbort = null;
     this.clearArtworkPreview();
     this.unsubSession?.();
     this.unsubSession = null;
@@ -447,14 +451,24 @@ export class NimiMangaStudioController {
   }
 
   private bindExternalTriggers(): void {
-    document.getElementById("nimi-studio-toggle-btn")?.addEventListener("click", event => {
-      event.preventDefault();
-      this.toggle();
-    });
-    document.getElementById("nimiProjectsMenuAction")?.addEventListener("click", event => {
-      event.preventDefault();
-      this.open("projects");
-    });
+    const signal = this.domAbort?.signal;
+    const listenerOpts = signal ? { signal } : undefined;
+    document.getElementById("nimi-studio-toggle-btn")?.addEventListener(
+      "click",
+      event => {
+        event.preventDefault();
+        this.toggle();
+      },
+      listenerOpts
+    );
+    document.getElementById("nimiProjectsMenuAction")?.addEventListener(
+      "click",
+      event => {
+        event.preventDefault();
+        this.open("projects");
+      },
+      listenerOpts
+    );
   }
 
   private bindEvents(): void {
@@ -521,10 +535,15 @@ export class NimiMangaStudioController {
     this.writerAbort?.abort();
     const controller = new AbortController();
     this.writerAbort = controller;
-    this.writerOutputText = "";
-    if (outputEl) outputEl.textContent = "";
-    this.renderWriterChips([]);
-    this.setWriterActionButtonsEnabled(false);
+    let clearedPreviousOutput = false;
+    const clearPreviousOutputOnce = () => {
+      if (clearedPreviousOutput) return;
+      clearedPreviousOutput = true;
+      this.writerOutputText = "";
+      if (outputEl) outputEl.textContent = "";
+      this.renderWriterChips([]);
+      this.setWriterActionButtonsEnabled(false);
+    };
 
     if (runBtn) runBtn.disabled = true;
     if (stopBtn) stopBtn.disabled = false;
@@ -538,6 +557,7 @@ export class NimiMangaStudioController {
         includeCanvasContext: ctxEl?.checked ?? true,
         signal: controller.signal,
         onDelta: delta => {
+          clearPreviousOutputOnce();
           this.writerOutputText += delta;
           if (outputEl) {
             outputEl.textContent = this.writerOutputText;
@@ -774,9 +794,11 @@ export class NimiMangaStudioController {
 
   private downloadLatestArtwork(): void {
     if (!this.latestArtwork) return;
+    const mime = this.latestArtwork.mimeType.toLowerCase();
+    const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
     const a = document.createElement("a");
     a.href = this.latestArtwork.objectUrl;
-    a.download = `manga-panel-${Date.now()}.png`;
+    a.download = `manga-panel-${Date.now()}.${ext}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -839,6 +861,7 @@ export class NimiMangaStudioController {
         return;
       }
       if (nameInput) nameInput.value = res.entry.name;
+      getMangaGlobals().UnsavedGuard?.markSaved();
       await this.refreshProjectsPassive();
       this.setStatus(
         "nimi-projects-status",

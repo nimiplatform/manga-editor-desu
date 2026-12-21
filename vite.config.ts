@@ -54,7 +54,7 @@ function replaceOutsideHtmlComments(
  * SD tag thumbnails, README previews, offline manuals, Google Analytics, and
  * unreferenced fonts) to stay well within Nimi Desktop package limits.
  */
-function createMangaEditorUpstreamPlugins(outDir: string): Plugin[] {
+function createMangaEditorUpstreamPlugins(outDir: string, isWebCarrier: boolean): Plugin[] {
   const stashedTags: string[] = [];
 
   const preAndCopyPlugin: Plugin = {
@@ -73,8 +73,13 @@ function createMangaEditorUpstreamPlugins(outDir: string): Plugin[] {
             /\/\/ ========== Analytics ==========[\s\S]*?(?=\s*<\/script>)/i,
             "// Analytics disabled in Nimi build.\n        function gtag() {}\n        function trackCustomEvent() {}\n"
           )
-          // Point heavy offline manual/API help links to upstream docs instead of bundling 16.7 MiB of manual PNGs.
-          .replace(/href="(html\/(?:Minual|API_Help)\/[^"]+)"/gi, `href="${UPSTREAM_DOCS_BASE}$1"`)
+          // Point external docs/help links to upstream docs:
+          // - Hosted Web (`routing_mode: spa`) rewrites all `html/*` external help/legal links so no extra `.html` pages are shipped.
+          // - Desktop (`managed-web`) rewrites only heavy offline manuals (`Minual`, `API_Help`) to keep package size lean.
+          .replace(
+            isWebCarrier ? /href="(html\/[^"]+)"/gi : /href="(html\/(?:Minual|API_Help)\/[^"]+)"/gi,
+            `href="${UPSTREAM_DOCS_BASE}$1"`
+          )
           // Mark Nimi mode before any classic script runs (guards Service Worker & local AI heartbeat polling).
           .replace(
             /<head>/i,
@@ -99,69 +104,79 @@ function createMangaEditorUpstreamPlugins(outDir: string): Plugin[] {
         return next;
       }
     },
-    closeBundle() {
-      const copyDir = (rel: string, filter?: (src: string) => boolean) => {
-        const src = resolve(repoRoot, rel);
-        if (!existsSync(src)) return;
-        cpSync(src, resolve(outDir, rel), {
-          recursive: true,
-          force: true,
-          ...(filter ? { filter } : {})
-        });
-      };
+    // Run in `writeBundle` (`order: "pre"`, sequential) so all curated upstream assets exist
+    // inside `outDir` BEFORE `nimiAppVitePlugin` packs `NIMI_WEB_ARCHIVE` in its `writeBundle` hook.
+    writeBundle: {
+      order: "pre",
+      sequential: true,
+      handler() {
+        const copyDir = (rel: string, filter?: (src: string) => boolean) => {
+          const src = resolve(repoRoot, rel);
+          if (!existsSync(src)) return;
+          cpSync(src, resolve(outDir, rel), {
+            recursive: true,
+            force: true,
+            ...(filter ? { filter } : {})
+          });
+        };
 
-      const copyFile = (rel: string) => {
-        const src = resolve(repoRoot, rel);
-        if (!existsSync(src)) return;
-        const dst = resolve(outDir, rel);
-        mkdirSync(dirname(dst), { recursive: true });
-        cpSync(src, dst, { force: true });
-      };
+        const copyFile = (rel: string) => {
+          const src = resolve(repoRoot, rel);
+          if (!existsSync(src)) return;
+          const dst = resolve(outDir, rel);
+          mkdirSync(dirname(dst), { recursive: true });
+          cpSync(src, dst, { force: true });
+        };
 
-      copyDir("css");
-      copyDir("js");
-      copyDir("json_js");
-      copyDir("02_images_svg");
+        copyDir("css");
+        copyDir("js");
+        copyDir("json_js");
+        // Exclude stray upstream scratch HTML demo (`02_images_svg/Cursor/aaa.html`).
+        copyDir("02_images_svg", src => !/\.html?$/i.test(src));
 
-      // Exclude heavy SD tag preview gallery (30 MB) and GitHub README preview PNGs (4 MB).
-      const excludedImageDirs = [
-        resolve(repoRoot, "03_images/imgPromptHelper"),
-        resolve(repoRoot, "03_images/PagePreview")
-      ];
-      copyDir(
-        "03_images",
-        src => !excludedImageDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
-      );
+        // Exclude heavy SD tag preview gallery (30 MB) and GitHub README preview PNGs (4 MB).
+        const excludedImageDirs = [
+          resolve(repoRoot, "03_images/imgPromptHelper"),
+          resolve(repoRoot, "03_images/PagePreview")
+        ];
+        copyDir(
+          "03_images",
+          src => !excludedImageDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
+        );
 
-      // Exclude GoogleAnalytics vendor bundle.
-      const excludedThirdDirs = [resolve(repoRoot, "third/GoogleAnalytics")];
-      copyDir(
-        "third",
-        src => !excludedThirdDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
-      );
+        // Exclude GoogleAnalytics vendor bundle.
+        const excludedThirdDirs = [resolve(repoRoot, "third/GoogleAnalytics")];
+        copyDir(
+          "third",
+          src => !excludedThirdDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
+        );
 
-      // Exclude heavy offline manual & third-party API guides (16.7 MB); keep lightweight docs/legal/shortcut pages.
-      const excludedHtmlDirs = [
-        resolve(repoRoot, "html/Minual"),
-        resolve(repoRoot, "html/API_Help"),
-        resolve(repoRoot, "html/mockup")
-      ];
-      copyDir(
-        "html",
-        src => !excludedHtmlDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
-      );
+        // Hosted Web declares `routing_mode: spa`, so ship only `index.html` and link docs upstream.
+        // Desktop (`managed-web`) keeps lightweight offline docs/legal pages while excluding heavy manuals (16.7 MB).
+        if (!isWebCarrier) {
+          const excludedHtmlDirs = [
+            resolve(repoRoot, "html/Minual"),
+            resolve(repoRoot, "html/API_Help"),
+            resolve(repoRoot, "html/mockup")
+          ];
+          copyDir(
+            "html",
+            src => !excludedHtmlDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
+          );
+        }
 
-      // Copy only the 5 actually referenced bundled fonts + license notices.
-      for (const relFont of REFERENCED_FONT_FILES) {
-        copyFile(join("font", relFont));
+        // Copy only the 5 actually referenced bundled fonts + license notices.
+        for (const relFont of REFERENCED_FONT_FILES) {
+          copyFile(join("font", relFont));
+        }
+
+        copyFile("favicon.ico");
+        copyFile("favicon.svg");
+
+        // Ensure service-worker.js is never shipped into Nimi managed-web/web payloads.
+        const swDst = resolve(outDir, "service-worker.js");
+        if (existsSync(swDst)) rmSync(swDst, { force: true });
       }
-
-      copyFile("favicon.ico");
-      copyFile("favicon.svg");
-
-      // Ensure service-worker.js is never shipped into Nimi managed-web/web payloads.
-      const swDst = resolve(outDir, "service-worker.js");
-      if (existsSync(swDst)) rmSync(swDst, { force: true });
     }
   };
 
@@ -183,20 +198,21 @@ function createMangaEditorUpstreamPlugins(outDir: string): Plugin[] {
 }
 
 export default defineConfig(({ mode }) => {
+  const isWebRelease = mode === "web-release";
   const isWebCarrier =
-    mode === "web" || mode === "web-release" || process.env.NIMI_APP_CARRIER === "web";
+    mode === "web" || isWebRelease || process.env.NIMI_APP_CARRIER === "web";
   const outDir = resolve(repoRoot, isWebCarrier ? "dist-web" : "dist/renderer");
 
   return {
     root: repoRoot,
-    base: "./",
+    ...(isWebRelease ? {} : { base: "./" }),
     publicDir: false,
     plugins: [
       nimiAppVitePlugin({
         root: repoRoot,
         ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: "web" } } : {})
       }),
-      ...createMangaEditorUpstreamPlugins(outDir)
+      ...createMangaEditorUpstreamPlugins(outDir, isWebCarrier)
     ],
     define: {
       "import.meta.env.VITE_NIMI_MODE": JSON.stringify("1")
@@ -208,7 +224,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       outDir,
-      assetsDir: "assets",
+      ...(isWebRelease ? {} : { assetsDir: "assets" }),
       emptyOutDir: true
     }
   };
