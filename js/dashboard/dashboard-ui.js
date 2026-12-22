@@ -999,7 +999,7 @@ var link=document.createElement('a');
 link.download='dashboard_export_'+new Date().toISOString().slice(0,10)+'.json';
 link.href=url;
 link.click();
-URL.revokeObjectURL(url);
+setTimeout(() => { URL.revokeObjectURL(url); }, 60000);
 }
 async function exportCSV(){
 var data=await PerformanceStorage.exportAllData();
@@ -1039,7 +1039,7 @@ var link=document.createElement('a');
 link.download='dashboard_export_'+new Date().toISOString().slice(0,10)+'.csv';
 link.href=url;
 link.click();
-URL.revokeObjectURL(url);
+setTimeout(() => { URL.revokeObjectURL(url); }, 60000);
 }
 function downloadWordcloud(){
 var canvas=document.getElementById('dashboardWordcloud');

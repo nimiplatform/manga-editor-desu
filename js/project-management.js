@@ -52,7 +52,7 @@ a.download="DESU-Project_"+getFormattedDateTime()+"_"+lz4BlobList.length+"p.lz4"
 document.body.appendChild(a);
 a.click();
 document.body.removeChild(a);
-window.URL.revokeObjectURL(url);
+setTimeout(() => { window.URL.revokeObjectURL(url); }, 60000);
 // ファイルへ保存しても自動保存データは消さない。
 // 消すと、保存した後の作業がクラッシュで失われたときに戻せる場所が無くなる。
 // 自動保存は次の周期で同じキーへ上書きされるため、残しても溜まり続けることはない
