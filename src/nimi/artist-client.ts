@@ -341,6 +341,9 @@ export async function generatePanelArtwork(
 
       if (!TERMINAL_JOB_STATUSES.has(job.status) && !cancelled) {
         const latest = await scope.client.ai.scenarioJobs.get(job.jobId);
+        if (cancelled || input.signal?.aborted || scope.signal.aborted) {
+          return { ok: false, cancelled: true };
+        }
         job = latest.job;
         report(job);
       }
@@ -359,6 +362,9 @@ export async function generatePanelArtwork(
       job.artifacts.find((a: NimiLocalAppScenarioArtifact) => a.artifactRole === "primary") ?? job.artifacts[0];
     if (!primary) {
       const refreshed = await scope.client.ai.scenarioJobs.get(job.jobId);
+      if (cancelled || input.signal?.aborted || scope.signal.aborted) {
+        return { ok: false, cancelled: true };
+      }
       primary =
         refreshed.job.artifacts.find((a: NimiLocalAppScenarioArtifact) => a.artifactRole === "primary") ??
         refreshed.job.artifacts[0];
@@ -371,6 +377,9 @@ export async function generatePanelArtwork(
     let mimeType = primary.mimeType || "image/png";
     if (!bytes || bytes.byteLength === 0) {
       const read = await scope.client.ai.artifacts.read(primary.artifactId);
+      if (cancelled || input.signal?.aborted || scope.signal.aborted) {
+        return { ok: false, cancelled: true };
+      }
       bytes = read.bytes;
       mimeType = read.mimeType || mimeType;
     }

@@ -203,6 +203,7 @@ export class NimiMangaStudioController {
   private artistAbort: AbortController | null = null;
   private latestArtwork: { bytes: Uint8Array; mimeType: string; objectUrl: string } | null = null;
   private projects: SavedMangaProjectEntry[] = [];
+  private projectsRequestId = 0;
   private mounted = false;
   private domAbort: AbortController | null = null;
   private unsubSession: (() => void) | null = null;
@@ -240,6 +241,7 @@ export class NimiMangaStudioController {
   }
 
   unmount(): void {
+    this.projectsRequestId += 1;
     this.writerAbort?.abort();
     this.artistAbort?.abort();
     this.domAbort?.abort();
@@ -750,6 +752,10 @@ export class NimiMangaStudioController {
         return;
       }
 
+      if (this.artistAbort !== controller || !this.mounted) {
+        return;
+      }
+
       this.clearArtworkPreview();
       const copy = new Uint8Array(result.bytes.byteLength);
       copy.set(result.bytes);
@@ -811,6 +817,7 @@ export class NimiMangaStudioController {
   }
 
   private handleSessionCleared(): void {
+    this.projectsRequestId += 1;
     this.writerAbort?.abort();
     this.artistAbort?.abort();
     this.clearArtworkPreview();
@@ -820,28 +827,41 @@ export class NimiMangaStudioController {
   }
 
   private async refreshProjectsPassive(): Promise<void> {
+    const requestId = ++this.projectsRequestId;
     try {
       const res = await listSavedMangaProjectsPassive();
+      if (requestId !== this.projectsRequestId || !this.mounted) return;
+      if (!res.connected && res.viewKey === null && getNimiSessionState().viewKey !== null) {
+        return;
+      }
       this.projects = res.entries;
       this.renderProjectList();
     } catch (error) {
+      if (requestId !== this.projectsRequestId || !this.mounted) return;
       const msg = error instanceof Error ? error.message : String(error);
       this.setStatus("nimi-projects-status", msg, true);
     }
   }
 
   private async connectAndRefreshProjects(): Promise<void> {
+    const requestId = ++this.projectsRequestId;
     this.setStatus("nimi-projects-status", "Loading projects from Nimi PC...");
     try {
       const res = await connectAndListSavedMangaProjects();
+      if (requestId !== this.projectsRequestId || !this.mounted) return;
       if (res.status === "connection-required") {
         this.setStatus("nimi-projects-status", "");
+        return;
+      }
+      const currentViewKey = getNimiSessionState().viewKey;
+      if (currentViewKey !== null && res.viewKey !== currentViewKey) {
         return;
       }
       this.projects = res.entries;
       this.renderProjectList();
       this.setStatus("nimi-projects-status", `Loaded ${res.entries.length} saved project(s) from Nimi PC.`);
     } catch (error) {
+      if (requestId !== this.projectsRequestId || !this.mounted) return;
       const msg = error instanceof Error ? error.message : String(error);
       this.setStatus("nimi-projects-status", msg, true);
     }

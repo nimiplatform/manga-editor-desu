@@ -14,6 +14,7 @@ import {
 import {
   clearMangaProjectArchiveCache,
   computePrefixedSha256,
+  connectAndListSavedMangaProjects,
   getCachedMangaProjects,
   importGuestAutoSaveDraftToNimiPc,
   listSavedMangaProjectsPassive,
@@ -28,6 +29,7 @@ import {
   initNimiLifecycle,
   isSlotConfiguredAndReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
+  onNimiSessionCleared,
   resetNimiLifecycleForTests,
   setRequireRuntimeOverride,
   subscribeNimiSession
@@ -413,13 +415,27 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       }
     });
 
-    it("blocks a stale scope when the first snapshot is revoked", async () => {
+    it("blocks a stale scope and fires session-cleared when the first mounted snapshot is revoked", async () => {
       const { scope } = createFakeScope("old-connection");
       const { shell, dispatch } = createFakeShell(scope);
       dispatch("nimi:revoked");
-      attachNimiShell(shell);
-      expect(getNimiSessionState().connected).toBe(false);
-      expect(await listSavedMangaProjectsPassive()).toEqual({ connected: false, viewKey: null, entries: [] });
+      const onCleared = vi.fn();
+      const unsub = onNimiSessionCleared(onCleared);
+      try {
+        attachNimiShell(shell);
+        expect(onCleared).toHaveBeenCalledTimes(1);
+        expect(getNimiSessionState().connected).toBe(false);
+        expect(getNimiSessionState().viewKey).toBeNull();
+        expect(await listSavedMangaProjectsPassive()).toEqual({ connected: false, viewKey: null, entries: [] });
+
+        setRequireRuntimeOverride(async () => ({ ok: true, scope }));
+        expect(await connectAndListSavedMangaProjects()).toEqual({
+          status: "connection-required",
+          reason: "revoked"
+        });
+      } finally {
+        unsub();
+      }
     });
 
     it("hydrates session and slot state on nimi:ready when static <nimi-shell> upgrades after initial mount", () => {
@@ -1380,6 +1396,193 @@ describe("Manga Editor Desu! Nimi Integration", () => {
         expect(res.entry.name).toBe("My Guest Manga");
         expect(res.entry.pageCount).toBe(2);
       }
+    });
+
+    it("prevents stale async archive reads from backfilling cache or clobbering UI across disconnect, account switch, and re-login", async () => {
+      const memA = createInMemoryAssetsClient();
+      const memA2 = createInMemoryAssetsClient();
+      const memB = createInMemoryAssetsClient();
+
+      // Seed Account A (stale session), Account A (post-relogin fresh state), and Account B archives cleanly.
+      const { scope: seedA } = createFakeScope("seed-conn-a", { assets: memA.assets });
+      setRequireRuntimeOverride(async () => ({ ok: true, scope: seedA }));
+      await saveMangaProjectBytesToNimiPc({
+        name: "Account A Original",
+        bytes: new Uint8Array([1, 2, 3]),
+        payloadFormat: "lz4",
+        pageCount: 1,
+        canvasWidth: 750,
+        canvasHeight: 1050
+      });
+
+      const { scope: seedA2 } = createFakeScope("seed-conn-a2", { assets: memA2.assets });
+      setRequireRuntimeOverride(async () => ({ ok: true, scope: seedA2 }));
+      await saveMangaProjectBytesToNimiPc({
+        name: "Account A Re-Logged-In Fresh",
+        bytes: new Uint8Array([7, 8, 9]),
+        payloadFormat: "lz4",
+        pageCount: 3,
+        canvasWidth: 750,
+        canvasHeight: 1050
+      });
+
+      const { scope: seedB } = createFakeScope("seed-conn-b", { assets: memB.assets });
+      setRequireRuntimeOverride(async () => ({ ok: true, scope: seedB }));
+      await saveMangaProjectBytesToNimiPc({
+        name: "Account B Exclusive",
+        bytes: new Uint8Array([4, 5, 6]),
+        payloadFormat: "lz4",
+        pageCount: 2,
+        canvasWidth: 750,
+        canvasHeight: 1050
+      });
+
+      clearMangaProjectArchiveCache();
+
+      // Wrap Account A reads with a controllable gate so we can resolve them AFTER session changes.
+      let releaseDelayedReadA!: () => void;
+      let gatedReadA = false;
+      const slowAssetsA = {
+        ...memA.assets,
+        async read(input: { relativePath: string }) {
+          if (gatedReadA && input.relativePath === MANGA_ARCHIVE_INDEX_PATH) {
+            gatedReadA = false;
+            await new Promise<void>(resolve => {
+              releaseDelayedReadA = resolve;
+            });
+          }
+          return memA.assets.read(input);
+        }
+      };
+
+      const { scope: scopeA1 } = createFakeScope("connection-1", { assets: slowAssetsA });
+      const { scope: scopeA2 } = createFakeScope("connection-2", { assets: memA2.assets });
+      const { scope: scopeB1 } = createFakeScope("connection-3", { assets: memB.assets });
+
+      // Stable snapshot.view.viewKey ("web-A") is completely distinct from ephemeral scope.viewKey ("connection-1").
+      const { shell, setScope } = createFakeShell(null);
+      attachNimiShell(shell);
+      setScope(scopeA1, { retained: false, reason: "connected", viewKey: "web-A" });
+      expect(getNimiSessionState().viewKey).toBe("web-A");
+
+      const studio = new NimiMangaStudioController();
+      studio.mount();
+      try {
+        // 1. Prime cache for web-A via normal read.
+        const initial = await listSavedMangaProjectsPassive();
+        expect(initial.connected).toBe(true);
+        expect(initial.viewKey).toBe("web-A");
+        expect(initial.entries.map(e => e.name)).toEqual(["Account A Original"]);
+
+        // 2. Start a slow read on connection-1, then switch to Account B ("web-B") BEFORE it resolves.
+        gatedReadA = true;
+        studio.open("projects");
+        await vi.waitFor(() => expect(releaseDelayedReadA).toBeDefined());
+
+        // Account B connects and finishes rendering its own projects first.
+        setScope(scopeB1, { retained: false, reason: "connected", viewKey: "web-B" });
+        await vi.waitFor(() => {
+          expect(document.getElementById("nimi-project-list")?.textContent).toContain("Account B Exclusive");
+        });
+
+        // Now release Account A's stale in-flight read -> must NEVER backfill cache or overwrite Account B's UI!
+        releaseDelayedReadA();
+        await new Promise(resolve => setTimeout(resolve, 15));
+
+        expect(getNimiSessionState().viewKey).toBe("web-B");
+        expect(getCachedMangaProjects().map(e => e.name)).toEqual(["Account B Exclusive"]);
+        const listText = document.getElementById("nimi-project-list")?.textContent ?? "";
+        expect(listText).toContain("Account B Exclusive");
+        expect(listText).not.toContain("Account A Original");
+
+        // 3. Re-login to Account A ("web-A" with connection-1), start a slow read, sign out, re-login ("web-A" with connection-2).
+        setScope(null, { retained: false, reason: "signed-out", viewKey: null });
+        setScope(scopeA1, { retained: false, reason: "connected", viewKey: "web-A" });
+        gatedReadA = true;
+        const staleReloginRead = listSavedMangaProjectsPassive();
+        await vi.waitFor(() => expect(releaseDelayedReadA).toBeDefined());
+
+        // Sign out and re-login with connection-2 (same stable viewKey "web-A", fresh scope & data).
+        setScope(null, { retained: false, reason: "signed-out", viewKey: null });
+        expect(getCachedMangaProjects()).toEqual([]);
+        setScope(scopeA2, { retained: false, reason: "connected", viewKey: "web-A" });
+        await vi.waitFor(() => {
+          expect(document.getElementById("nimi-project-list")?.textContent).toContain("Account A Re-Logged-In Fresh");
+        });
+
+        // Release connection-1's stale read -> must NOT overwrite connection-2's fresh cache or UI!
+        releaseDelayedReadA();
+        const staleRes = await staleReloginRead;
+        expect(staleRes).toEqual({ connected: false, viewKey: null, entries: [] });
+        expect(getCachedMangaProjects().map(e => e.name)).toEqual(["Account A Re-Logged-In Fresh"]);
+        expect(document.getElementById("nimi-project-list")?.textContent).toContain("Account A Re-Logged-In Fresh");
+
+        // Fresh connectAndListSavedMangaProjects on connection-2 succeeds with stable viewKey "web-A".
+        setRequireRuntimeOverride(async () => ({ ok: true, scope: scopeA2 }));
+        const freshRes = await connectAndListSavedMangaProjects();
+        expect(freshRes.status).toBe("connected");
+        if (freshRes.status === "connected") {
+          expect(freshRes.viewKey).toBe("web-A");
+          expect(freshRes.entries.map(e => e.name)).toEqual(["Account A Re-Logged-In Fresh"]);
+        }
+
+        // 4. Same-view transient disconnect during a slow read preserves previously cached entries instead of wiping them.
+        setScope(scopeA1, { retained: true, reason: "connected", viewKey: "web-A" });
+        gatedReadA = true;
+        const transientRead = listSavedMangaProjectsPassive();
+        await vi.waitFor(() => expect(releaseDelayedReadA).toBeDefined());
+        setScope(null, { retained: true, reason: "transient-disconnect", viewKey: "web-A" });
+        releaseDelayedReadA();
+        const transientRes = await transientRead;
+        expect(transientRes.connected).toBe(false);
+        expect(transientRes.viewKey).toBe("web-A");
+        expect(transientRes.entries.map(e => e.name)).toEqual(["Account A Re-Logged-In Fresh"]);
+        expect(getCachedMangaProjects().map(e => e.name)).toEqual(["Account A Re-Logged-In Fresh"]);
+      } finally {
+        studio.unmount();
+      }
+    });
+
+    it("stops in-flight archive writes and loads immediately on revocation or account switch", async () => {
+      const memA = createInMemoryAssetsClient();
+      let releaseWriteA!: () => void;
+      let blockPayloadWrite = true;
+      const writeSpy = vi.fn(async (input: Parameters<typeof memA.assets.write>[0]) => {
+        if (blockPayloadWrite && input.relativePath !== MANGA_ARCHIVE_INDEX_PATH) {
+          blockPayloadWrite = false;
+          await new Promise<void>(resolve => {
+            releaseWriteA = resolve;
+          });
+        }
+        return memA.assets.write(input);
+      });
+      const controlledAssets = { ...memA.assets, write: writeSpy };
+
+      const { scope: scopeA } = createFakeScope("connection-write-1", { assets: controlledAssets });
+      const { shell, setScope, dispatch } = createFakeShell(null);
+      attachNimiShell(shell);
+      setScope(scopeA, { retained: false, reason: "connected", viewKey: "web-write-A" });
+      setRequireRuntimeOverride(async () => ({ ok: true, scope: scopeA }));
+
+      const pendingSave = saveMangaProjectBytesToNimiPc({
+        name: "Mid-Flight Revoked Comic",
+        bytes: new Uint8Array([9, 9, 9]),
+        payloadFormat: "lz4",
+        pageCount: 1,
+        canvasWidth: 750,
+        canvasHeight: 1050
+      });
+
+      await vi.waitFor(() => expect(releaseWriteA).toBeDefined());
+      // Revoke session while payload write is still in flight.
+      dispatch("nimi:revoked");
+      releaseWriteA();
+
+      const saveRes = await pendingSave;
+      expect(saveRes).toEqual({ status: "connection-required", reason: "revoked" });
+      // Must NOT have proceeded to commit the index after revocation!
+      expect(writeSpy.mock.calls.some(call => call[0].relativePath === MANGA_ARCHIVE_INDEX_PATH)).toBe(false);
+      expect(getCachedMangaProjects()).toEqual([]);
     });
   });
 

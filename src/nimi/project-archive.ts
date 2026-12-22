@@ -14,11 +14,13 @@ import {
   type LocalGuestAutoSaveSummary
 } from "./canvas-bridge";
 import {
-  getNimiSessionState,
-  getPassiveNimiScope,
+  getAdmittedNimiView,
+  getRetainedNimiViewKey,
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
-  onNimiSessionCleared
+  isNimiSessionRevoked,
+  onNimiSessionCleared,
+  resolveAdmittedViewKey
 } from "./runtime";
 
 export const MANGA_ARCHIVE_FORMAT = "manga-editor-desu.nimi-project-archive/v1";
@@ -80,24 +82,39 @@ interface CachedArchiveState {
 }
 
 let cachedState: CachedArchiveState | null = null;
+let archiveMutationSeq = 0;
+
+class StaleScopeError extends Error {
+  constructor() {
+    super("Nimi PC connection changed.");
+    this.name = "StaleScopeError";
+  }
+}
+
+function staleScopeReason(): string {
+  return isNimiSessionRevoked() ? "revoked" : "disconnected";
+}
 
 function cacheProjectIndex(
   scope: NimiAppScope,
+  expectedViewKey: string,
   entries: SavedMangaProjectEntry[],
   indexSha256: string | null,
   revision: number
 ): string | null {
-  const viewKey = getNimiSessionState().viewKey;
-  if (!viewKey || scope !== getPassiveNimiScope()) return null;
+  const viewKey = resolveAdmittedViewKey(scope);
+  if (!viewKey || viewKey !== expectedViewKey) return null;
   cachedState = { viewKey, entries, indexSha256, revision };
   return viewKey;
 }
 
 onNimiSessionCleared(() => {
+  archiveMutationSeq += 1;
   cachedState = null;
 });
 
 export function clearMangaProjectArchiveCache(): void {
+  archiveMutationSeq += 1;
   cachedState = null;
 }
 
@@ -190,10 +207,13 @@ async function commitIndexUpdate(
   updater: (current: MangaProjectArchiveIndex | null) => {
     entries: SavedMangaProjectEntry[];
     prunePaths: string[];
-  }
+  },
+  isCurrent: () => boolean
 ): Promise<{ index: MangaProjectArchiveIndex; sha256: string }> {
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (!isCurrent()) throw new StaleScopeError();
     const { index: current, sha256: expectedSha256 } = await readIndex(assets);
+    if (!isCurrent()) throw new StaleScopeError();
     const { entries, prunePaths } = updater(current);
     const nextIndex: MangaProjectArchiveIndex = {
       format: MANGA_ARCHIVE_FORMAT,
@@ -220,11 +240,14 @@ async function commitIndexUpdate(
               overwrite: false
             });
 
-      for (const obsoletePath of prunePaths) {
-        void assets.remove(obsoletePath).catch(() => undefined);
+      if (isCurrent()) {
+        for (const obsoletePath of prunePaths) {
+          void assets.remove(obsoletePath).catch(() => undefined);
+        }
       }
       return { index: nextIndex, sha256: record.sha256 };
     } catch (error) {
+      if (!isCurrent()) throw new StaleScopeError();
       if (attempt === 0 && (isNimiStorageConflictError(error) || isNimiStorageAlreadyExistsError(error))) {
         continue;
       }
@@ -243,9 +266,9 @@ export async function listSavedMangaProjectsPassive(): Promise<{
   viewKey: string | null;
   entries: SavedMangaProjectEntry[];
 }> {
-  const scope = getPassiveNimiScope();
-  if (!scope) {
-    const retainedViewKey = getNimiSessionState().viewKey;
+  const admitted = getAdmittedNimiView();
+  if (!admitted) {
+    const retainedViewKey = getRetainedNimiViewKey();
     if (retainedViewKey && cachedState?.viewKey === retainedViewKey) {
       return { connected: false, viewKey: retainedViewKey, entries: [...cachedState.entries] };
     }
@@ -253,10 +276,24 @@ export async function listSavedMangaProjectsPassive(): Promise<{
     return { connected: false, viewKey: null, entries: [] };
   }
 
+  const { scope, viewKey } = admitted;
+  const startSeq = archiveMutationSeq;
   const { index, sha256 } = await readIndex(scope.client.storage.assets);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-  const viewKey = cacheProjectIndex(scope, entries, sha256, index?.revision ?? 0);
-  return viewKey ? { connected: true, viewKey, entries } : { connected: false, viewKey: null, entries: [] };
+  if (resolveAdmittedViewKey(scope) !== viewKey) {
+    if (!getAdmittedNimiView()) {
+      const retainedViewKey = getRetainedNimiViewKey();
+      if (retainedViewKey === viewKey && cachedState?.viewKey === retainedViewKey) {
+        return { connected: false, viewKey: retainedViewKey, entries: [...cachedState.entries] };
+      }
+    }
+    return { connected: false, viewKey: null, entries: [] };
+  }
+  if (archiveMutationSeq !== startSeq && cachedState?.viewKey === viewKey) {
+    return { connected: true, viewKey, entries: [...cachedState.entries] };
+  }
+  const cachedViewKey = cacheProjectIndex(scope, viewKey, entries, sha256, index?.revision ?? 0);
+  return cachedViewKey ? { connected: true, viewKey: cachedViewKey, entries } : { connected: false, viewKey: null, entries: [] };
 }
 
 /** Explicit user-initiated connect & list. */
@@ -275,10 +312,25 @@ export async function connectAndListSavedMangaProjects(): Promise<
     throw new Error("Nimi PC Saved Manga Projects unavailable.");
   }
 
-  const { index, sha256 } = await readIndex(guard.scope.client.storage.assets);
+  const scope = guard.scope;
+  const viewKey = resolveAdmittedViewKey(scope);
+  if (!viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+
+  const startSeq = archiveMutationSeq;
+  const { index, sha256 } = await readIndex(scope.client.storage.assets);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-  const viewKey = cacheProjectIndex(guard.scope, entries, sha256, index?.revision ?? 0);
-  return viewKey ? { status: "connected", viewKey, entries } : { status: "connection-required", reason: "disconnected" };
+  if (resolveAdmittedViewKey(scope) !== viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+  if (archiveMutationSeq !== startSeq && cachedState?.viewKey === viewKey) {
+    return { status: "connected", viewKey, entries: [...cachedState.entries] };
+  }
+  const cachedViewKey = cacheProjectIndex(scope, viewKey, entries, sha256, index?.revision ?? 0);
+  return cachedViewKey
+    ? { status: "connected", viewKey: cachedViewKey, entries }
+    : { status: "connection-required", reason: staleScopeReason() };
 }
 
 export async function saveMangaProjectBytesToNimiPc(
@@ -296,12 +348,17 @@ export async function saveMangaProjectBytesToNimiPc(
   }
 
   const scope = guard.scope;
-  if (scope.signal.aborted) {
-    return { status: "connection-required", reason: "disconnected" };
+  const viewKey = resolveAdmittedViewKey(scope);
+  if (!viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
   }
 
+  const isCurrent = () => resolveAdmittedViewKey(scope) === viewKey;
   const assets = scope.client.storage.assets;
   const sha256 = await computePrefixedSha256(input.bytes);
+  if (!isCurrent()) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
   const shortHash = sha256.slice("sha256:".length, "sha256:".length + 12);
   const savedAt = new Date().toISOString();
   const stamp = savedAt.replace(/[^0-9]/g, "").slice(0, 14);
@@ -317,6 +374,9 @@ export async function saveMangaProjectBytesToNimiPc(
     mediaType: input.payloadFormat === "lz4" ? "application/octet-stream" : "application/json",
     overwrite: true
   });
+  if (!isCurrent()) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
 
   if (written.sha256 !== sha256 || written.sizeBytes !== input.bytes.byteLength) {
     throw new Error(
@@ -337,15 +397,31 @@ export async function saveMangaProjectBytesToNimiPc(
     sizeBytes: input.bytes.byteLength
   };
 
-  const committed = await commitIndexUpdate(assets, current => {
-    const prev = current?.entries ?? [];
-    const existing = prev.find(item => item.id === id);
-    const prunePaths = existing && existing.assetPath !== assetPath ? [existing.assetPath] : [];
-    const merged = [entry, ...prev.filter(item => item.id !== id)];
-    return { entries: merged, prunePaths };
-  });
+  let committed: { index: MangaProjectArchiveIndex; sha256: string };
+  try {
+    committed = await commitIndexUpdate(
+      assets,
+      current => {
+        const prev = current?.entries ?? [];
+        const existing = prev.find(item => item.id === id);
+        const prunePaths = existing && existing.assetPath !== assetPath ? [existing.assetPath] : [];
+        const merged = [entry, ...prev.filter(item => item.id !== id)];
+        return { entries: merged, prunePaths };
+      },
+      isCurrent
+    );
+  } catch (error) {
+    if (error instanceof StaleScopeError) {
+      return { status: "connection-required", reason: staleScopeReason() };
+    }
+    throw error;
+  }
 
-  cacheProjectIndex(scope, [...committed.index.entries], committed.sha256, committed.index.revision);
+  if (!isCurrent()) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+  archiveMutationSeq += 1;
+  cacheProjectIndex(scope, viewKey, [...committed.index.entries], committed.sha256, committed.index.revision);
 
   return { status: "saved", entry };
 }
@@ -363,7 +439,16 @@ export async function saveActiveCanvasProjectToNimiPc(name: string): Promise<Sav
     throw new Error("Unable to save manga project to Nimi PC.");
   }
 
+  const initialViewKey = resolveAdmittedViewKey(guard.scope);
+  if (!initialViewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+
   const captured = await captureCurrentProjectArchive();
+  if (resolveAdmittedViewKey(guard.scope) !== initialViewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+
   return saveMangaProjectBytesToNimiPc({
     name,
     bytes: captured.bytes,
@@ -386,8 +471,17 @@ export async function loadMangaProjectBytesFromNimiPc(entryId: string): Promise<
     throw new Error("Unable to open manga project from Nimi PC.");
   }
 
-  const assets = guard.scope.client.storage.assets;
+  const scope = guard.scope;
+  const viewKey = resolveAdmittedViewKey(scope);
+  if (!viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+
+  const assets = scope.client.storage.assets;
   const { index } = await readIndex(assets);
+  if (resolveAdmittedViewKey(scope) !== viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
   const entry = index?.entries.find(item => item.id === entryId);
   if (!entry) return { status: "not-found" };
 
@@ -395,10 +489,19 @@ export async function loadMangaProjectBytesFromNimiPc(entryId: string): Promise<
   try {
     read = await readAssetBytes(assets, entry.assetPath);
   } catch (error) {
+    if (resolveAdmittedViewKey(scope) !== viewKey) {
+      return { status: "connection-required", reason: staleScopeReason() };
+    }
     if (isNimiStorageNotFoundError(error)) return { status: "not-found" };
     throw error;
   }
+  if (resolveAdmittedViewKey(scope) !== viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
   const actualSha = await computePrefixedSha256(read.bytes);
+  if (resolveAdmittedViewKey(scope) !== viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
   if (actualSha !== entry.sha256) {
     throw new Error(
       `Saved manga project integrity check failed for "${entry.name}": expected ${entry.sha256}, got ${actualSha}`
@@ -430,17 +533,40 @@ export async function removeMangaProjectFromNimiPc(entryId: string): Promise<Rem
     throw new Error("Unable to remove saved manga project from Nimi PC.");
   }
 
-  const assets = guard.scope.client.storage.assets;
-  const committed = await commitIndexUpdate(assets, current => {
-    const prev = current?.entries ?? [];
-    const target = prev.find(item => item.id === entryId);
-    return {
-      entries: prev.filter(item => item.id !== entryId),
-      prunePaths: target ? [target.assetPath] : []
-    };
-  });
+  const scope = guard.scope;
+  const viewKey = resolveAdmittedViewKey(scope);
+  if (!viewKey) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+  const isCurrent = () => resolveAdmittedViewKey(scope) === viewKey;
 
-  cacheProjectIndex(guard.scope, [...committed.index.entries], committed.sha256, committed.index.revision);
+  const assets = scope.client.storage.assets;
+  let committed: { index: MangaProjectArchiveIndex; sha256: string };
+  try {
+    committed = await commitIndexUpdate(
+      assets,
+      current => {
+        const prev = current?.entries ?? [];
+        const target = prev.find(item => item.id === entryId);
+        return {
+          entries: prev.filter(item => item.id !== entryId),
+          prunePaths: target ? [target.assetPath] : []
+        };
+      },
+      isCurrent
+    );
+  } catch (error) {
+    if (error instanceof StaleScopeError) {
+      return { status: "connection-required", reason: staleScopeReason() };
+    }
+    throw error;
+  }
+
+  if (!isCurrent()) {
+    return { status: "connection-required", reason: staleScopeReason() };
+  }
+  archiveMutationSeq += 1;
+  cacheProjectIndex(scope, viewKey, [...committed.index.entries], committed.sha256, committed.index.revision);
   return { status: "removed" };
 }
 
