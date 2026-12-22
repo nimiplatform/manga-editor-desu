@@ -26,12 +26,12 @@
     "check-translations": "node scripts/check-translations.cjs"
   },
   "dependencies": {
-    "@nimiplatform/app-shell": "^0.27.0",
-    "@nimiplatform/sdk": "^0.27.0"
+    "@nimiplatform/app-shell": "^0.28.0",
+    "@nimiplatform/sdk": "^0.27.1"
   },
   "devDependencies": {
     "@eslint/js": "^8.57.0",
-    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@types/node": "^25.9.9",
     "eslint": "^8.57.0",

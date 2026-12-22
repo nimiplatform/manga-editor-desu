@@ -1,3 +1,4 @@
+import type { NimiAppScope } from "@nimiplatform/app-shell";
 import {
   isNimiStorageAlreadyExistsError,
   isNimiStorageConflictError,
@@ -79,6 +80,18 @@ interface CachedArchiveState {
 }
 
 let cachedState: CachedArchiveState | null = null;
+
+function cacheProjectIndex(
+  scope: NimiAppScope,
+  entries: SavedMangaProjectEntry[],
+  indexSha256: string | null,
+  revision: number
+): string | null {
+  const viewKey = getNimiSessionState().viewKey;
+  if (!viewKey || scope !== getPassiveNimiScope()) return null;
+  cachedState = { viewKey, entries, indexSha256, revision };
+  return viewKey;
+}
 
 onNimiSessionCleared(() => {
   cachedState = null;
@@ -242,13 +255,8 @@ export async function listSavedMangaProjectsPassive(): Promise<{
 
   const { index, sha256 } = await readIndex(scope.client.storage.assets);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-  cachedState = {
-    viewKey: scope.viewKey,
-    entries,
-    indexSha256: sha256,
-    revision: index?.revision ?? 0
-  };
-  return { connected: true, viewKey: scope.viewKey, entries };
+  const viewKey = cacheProjectIndex(scope, entries, sha256, index?.revision ?? 0);
+  return viewKey ? { connected: true, viewKey, entries } : { connected: false, viewKey: null, entries: [] };
 }
 
 /** Explicit user-initiated connect & list. */
@@ -269,13 +277,8 @@ export async function connectAndListSavedMangaProjects(): Promise<
 
   const { index, sha256 } = await readIndex(guard.scope.client.storage.assets);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-  cachedState = {
-    viewKey: guard.scope.viewKey,
-    entries,
-    indexSha256: sha256,
-    revision: index?.revision ?? 0
-  };
-  return { status: "connected", viewKey: guard.scope.viewKey, entries };
+  const viewKey = cacheProjectIndex(guard.scope, entries, sha256, index?.revision ?? 0);
+  return viewKey ? { status: "connected", viewKey, entries } : { status: "connection-required", reason: "disconnected" };
 }
 
 export async function saveMangaProjectBytesToNimiPc(
@@ -342,12 +345,7 @@ export async function saveMangaProjectBytesToNimiPc(
     return { entries: merged, prunePaths };
   });
 
-  cachedState = {
-    viewKey: scope.viewKey,
-    entries: [...committed.index.entries],
-    indexSha256: committed.sha256,
-    revision: committed.index.revision
-  };
+  cacheProjectIndex(scope, [...committed.index.entries], committed.sha256, committed.index.revision);
 
   return { status: "saved", entry };
 }
@@ -442,12 +440,7 @@ export async function removeMangaProjectFromNimiPc(entryId: string): Promise<Rem
     };
   });
 
-  cachedState = {
-    viewKey: guard.scope.viewKey,
-    entries: [...committed.index.entries],
-    indexSha256: committed.sha256,
-    revision: committed.index.revision
-  };
+  cacheProjectIndex(guard.scope, [...committed.index.entries], committed.sha256, committed.index.revision);
   return { status: "removed" };
 }
 

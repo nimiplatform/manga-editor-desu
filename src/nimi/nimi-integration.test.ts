@@ -29,7 +29,8 @@ import {
   isSlotConfiguredAndReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   resetNimiLifecycleForTests,
-  setRequireRuntimeOverride
+  setRequireRuntimeOverride,
+  subscribeNimiSession
 } from "./runtime";
 import { NimiMangaStudioController } from "./studio-ui";
 import { extractInsertableLines, streamMangaWriterTurn } from "./writer-client";
@@ -64,11 +65,13 @@ function createFakeShell(
   el.snapshot = initialScope
     ? {
         identity: { status: "signed-in", user: { displayName: "Manga Artist", handle: "artist" } },
-        pendingRevocation: false
+        revoked: false,
+        view: { viewKey: initialScope.viewKey, scope: initialScope }
       }
     : {
         identity: { status: "signed-out" },
-        pendingRevocation: false
+        revoked: false,
+        view: null
       };
   el.getSlotState = (slotId: string) => slots.get(slotId) ?? null;
   document.body.appendChild(el as unknown as HTMLElement);
@@ -85,11 +88,13 @@ function createFakeShell(
         next || retained
           ? {
               identity: { status: "signed-in", user: { displayName: "Manga Artist", handle: "artist" } },
-              pendingRevocation: false
+              revoked: false,
+              view: { viewKey, scope: next }
             }
           : {
               identity: { status: "signed-out" },
-              pendingRevocation: false
+              revoked: reason === "revoked",
+              view: null
             };
       el.dispatchEvent(
         new CustomEvent("nimi:scope-change", {
@@ -102,6 +107,9 @@ function createFakeShell(
       el.dispatchEvent(new CustomEvent("nimi:slot-change", { detail: { slotId, slot: state } }));
     },
     dispatch(type, detail) {
+      if (type === "nimi:revoked") {
+        el.snapshot = { identity: { status: "signed-in" }, revoked: true, view: null };
+      }
       el.dispatchEvent(new CustomEvent(type, { detail }));
     }
   };
@@ -389,6 +397,31 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       expect(isSlotConfiguredAndReady("artist")).toBe(true);
     });
 
+    it("publishes a new view once when scope and state events share a snapshot", () => {
+      const { shell, setScope, dispatch } = createFakeShell(null);
+      attachNimiShell(shell);
+      const onChange = vi.fn();
+      const detach = subscribeNimiSession(onChange);
+      try {
+        const { scope } = createFakeScope("conn-1");
+        setScope(scope, { viewKey: "workspace-A" });
+        dispatch("nimi:state-change", { snapshot: shell.snapshot });
+        expect(onChange).toHaveBeenCalledTimes(1);
+        expect(getNimiSessionState().viewKey).toBe("workspace-A");
+      } finally {
+        detach();
+      }
+    });
+
+    it("blocks a stale scope when the first snapshot is revoked", async () => {
+      const { scope } = createFakeScope("old-connection");
+      const { shell, dispatch } = createFakeShell(scope);
+      dispatch("nimi:revoked");
+      attachNimiShell(shell);
+      expect(getNimiSessionState().connected).toBe(false);
+      expect(await listSavedMangaProjectsPassive()).toEqual({ connected: false, viewKey: null, entries: [] });
+    });
+
     it("hydrates session and slot state on nimi:ready when static <nimi-shell> upgrades after initial mount", () => {
       const { shell, dispatch } = createFakeShell(null);
       attachNimiShell(shell);
@@ -398,7 +431,8 @@ describe("Manga Editor Desu! Nimi Integration", () => {
       (shell as unknown as { scope: NimiAppScope | null }).scope = scope;
       (shell as unknown as { snapshot: unknown }).snapshot = {
         identity: { status: "signed-in", user: { displayName: "Hydrated Artist" } },
-        pendingRevocation: false
+        revoked: false,
+        view: { viewKey: "acct-hydrated", scope }
       };
       dispatch("nimi:ready");
 
@@ -1075,9 +1109,10 @@ describe("Manga Editor Desu! Nimi Integration", () => {
         }
       }));
 
-      const { scope: scopeA } = createFakeScope("acct-A", { assets: memA.assets, streamTurn });
+      const { scope: scopeA } = createFakeScope("connection-1", { assets: memA.assets, streamTurn });
       const { scope: scopeB } = createFakeScope("acct-B");
       const { shell, setScope } = createFakeShell(scopeA);
+      setScope(scopeA, { viewKey: "acct-A" });
 
       // Simulate active Fabric.js manga canvas with a panel and speech bubble.
       const canvasObjects = [
@@ -1135,6 +1170,14 @@ describe("Manga Editor Desu! Nimi Integration", () => {
         expect(getCachedMangaProjects().length).toBe(1);
         expect(clearAllPagesSpy).not.toHaveBeenCalled();
         expect(readCanvasContext().existingDialogues).toEqual(["Don't wipe my speech bubble!"]);
+
+        const offline = await listSavedMangaProjectsPassive();
+        expect(offline.viewKey).toBe("acct-A");
+        expect(offline.entries).toHaveLength(1);
+        const { scope: freshScope } = createFakeScope("connection-2", { assets: memA.assets });
+        setScope(freshScope, { retained: true, reason: "connected", viewKey: "acct-A" });
+        expect(getCachedMangaProjects()).toHaveLength(1);
+        expect(getNimiSessionState().viewKey).toBe("acct-A");
 
         // 2. Explicit sign-out: clears private Nimi PC project archive cache while still preserving canvas & speech bubbles.
         setScope(null, { retained: false, reason: "signed-out", viewKey: null });
