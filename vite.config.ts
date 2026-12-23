@@ -1,11 +1,25 @@
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nimiAppVitePlugin } from "@nimiplatform/app-tools/vite";
 import { defineConfig, type Plugin } from "vite";
 
 const repoRoot = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 const UPSTREAM_DOCS_BASE = "https://new-sankaku.github.io/manga-editor-desu/";
+
+const LOCALIZED_MASONRY_URL = "third/masonry/masonry.pkgd.min.js";
+const LOCALIZED_FLAG_ICONS_CSS_URL = "third/flag-icon-css/css/flag-icons.min.css";
+const USED_LANGUAGE_FLAG_CODES = ["us", "jp", "kr", "cn", "fr", "ru", "es", "de"] as const;
+
+const masonryPkgdMinPath = resolve(
+  dirname(require.resolve("masonry-layout/package.json")),
+  "dist/masonry.pkgd.min.js"
+);
+const flagIconPkgDir = dirname(require.resolve("flag-icon-css/package.json"));
+const flagIconsMinCssPath = resolve(flagIconPkgDir, "css/flag-icons.min.css");
+const flagIcons4x3Dir = resolve(flagIconPkgDir, "flags/4x3");
 
 /**
  * Exact fonts referenced by `css/common.css` (@font-face rules) plus license files.
@@ -59,6 +73,33 @@ function createMangaEditorUpstreamPlugins(outDir: string, isWebCarrier: boolean)
 
   const preAndCopyPlugin: Plugin = {
     name: "manga-editor-upstream-assets",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url || "/").split("?")[0];
+        if (pathname === `/${LOCALIZED_MASONRY_URL}`) {
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+          res.end(readFileSync(masonryPkgdMinPath));
+          return;
+        }
+        if (pathname === `/${LOCALIZED_FLAG_ICONS_CSS_URL}`) {
+          res.setHeader("Content-Type", "text/css; charset=utf-8");
+          res.end(readFileSync(flagIconsMinCssPath));
+          return;
+        }
+        if (pathname.startsWith("/third/flag-icon-css/flags/4x3/")) {
+          const fileName = basename(pathname);
+          if (pathname === `/third/flag-icon-css/flags/4x3/${fileName}` && extname(fileName) === ".svg") {
+            const svgPath = join(flagIcons4x3Dir, fileName);
+            if (existsSync(svgPath) && statSync(svgPath).isFile()) {
+              res.setHeader("Content-Type", "image/svg+xml");
+              res.end(readFileSync(svgPath));
+              return;
+            }
+          }
+        }
+        next();
+      });
+    },
     transformIndexHtml: {
       order: "pre",
       handler(html, ctx) {
@@ -67,6 +108,17 @@ function createMangaEditorUpstreamPlugins(outDir: string, isWebCarrier: boolean)
         let next = html
           // Disable PWA manifest in Nimi Desktop & Hosted Web shells.
           .replace(/<link\s+rel="manifest"[^>]*>\s*/gi, "")
+          // Strip preconnect hints for localized third-party CDNs (unpkg / cdnjs).
+          .replace(/<link\s+rel="preconnect"\s+href="https:\/\/(?:cdnjs\.cloudflare\.com|unpkg\.com)"[^>]*>\s*/gi, "")
+          // Localize executable Masonry JS and Flag Icons CSS from installed npm dependencies.
+          .replace(
+            /href="https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/flag-icon-css\/4\.1\.3\/css\/flag-icons\.min\.css"/gi,
+            `href="${LOCALIZED_FLAG_ICONS_CSS_URL}"`
+          )
+          .replace(
+            /src="https:\/\/unpkg\.com\/masonry-layout@4\.2\.2\/dist\/masonry\.pkgd\.min\.js"/gi,
+            `src="${LOCALIZED_MASONRY_URL}"`
+          )
           // Strip Google Analytics external loader and inline tracker.
           .replace(/<script\s+async\s+src="third\/GoogleAnalytics\/googleAnalytics\.js"><\/script>\s*/gi, "")
           .replace(
@@ -150,6 +202,18 @@ function createMangaEditorUpstreamPlugins(outDir: string, isWebCarrier: boolean)
           "third",
           src => !excludedThirdDirs.some(dir => src === dir || src.startsWith(`${dir}\\`) || src.startsWith(`${dir}/`))
         );
+
+        // Emit localized Masonry JS and Flag Icons CSS + used language SVGs from npm packages.
+        const copyAbsFile = (srcAbs: string, relDst: string) => {
+          const dst = resolve(outDir, relDst);
+          mkdirSync(dirname(dst), { recursive: true });
+          cpSync(srcAbs, dst, { force: true });
+        };
+        copyAbsFile(masonryPkgdMinPath, LOCALIZED_MASONRY_URL);
+        copyAbsFile(flagIconsMinCssPath, LOCALIZED_FLAG_ICONS_CSS_URL);
+        for (const code of USED_LANGUAGE_FLAG_CODES) {
+          copyAbsFile(join(flagIcons4x3Dir, `${code}.svg`), `third/flag-icon-css/flags/4x3/${code}.svg`);
+        }
 
         // Hosted Web declares `routing_mode: spa`, so ship only `index.html` and link docs upstream.
         // Desktop (`managed-web`) keeps lightweight offline docs/legal pages while excluding heavy manuals (16.7 MB).
