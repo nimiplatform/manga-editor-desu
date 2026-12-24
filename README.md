@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [new-sankaku/manga-editor-desu](https://github.com/new-sankaku/manga-editor-desu)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 English |
 [日本語](https://github.com/new-sankaku/manga-editor-desu/blob/main/README_JP.md) |
 [中文](https://github.com/new-sankaku/manga-editor-desu/blob/main/README_CN.md)
@@ -276,6 +282,8 @@ Page loads also fetch assets from Google Fonts, cdnjs and unpkg.
 ---
 
 ## Support
+
+For the Nimi edition, [report issues to Nimi](https://github.com/nimiplatform/nimi/issues). The following channels are for the original project.
 
 - **Bug Reports & Feature Requests:** [GitHub Issues](https://github.com/new-sankaku/manga-editor-desu/issues)
 - **Chat:** [Discord](https://discord.gg/XCp7dyHj3N)

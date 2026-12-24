@@ -1,3 +1,9 @@
+> **Nimi 独立适配版** · 原项目 [new-sankaku/manga-editor-desu](https://github.com/new-sankaku/manga-editor-desu)
+>
+> 本分支由 Nimi 维护，并非原项目官方发行，也不代表原项目方背书。[向 Nimi 反馈本版问题](https://github.com/nimiplatform/nimi/issues)。
+>
+> 欢迎原项目方接续维护。即使许可允许继续使用，我们也会按原项目方的意愿撤下适配版。[开源适配原则](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.zh-CN.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 [English](https://github.com/new-sankaku/manga-editor-desu) |
 [日本語](https://github.com/new-sankaku/manga-editor-desu/blob/main/README_JP.md) |
 中文
@@ -189,6 +195,9 @@ https://github.com/new-sankaku/manga-editor-desu.git
 <img src="https://new-sankaku.github.io/SP-MangaEditer-docs/02_.webp" width="700">
 
 ## 如何贡献
+
+Nimi 适配版请[向 Nimi 反馈](https://github.com/nimiplatform/nimi/issues)。以下渠道供原版使用。
+
 - **错误报告**：如果您发现错误，请在[Issues](https://github.com/new-sankaku/manga-editor-desu/issues)中创建一个新问题，并在标题中包含**[Bug]**。
 - **功能建议**：如果您有新功能的想法，请在[Issues](https://github.com/new-sankaku/manga-editor-desu/issues)中创建一个新问题，并在标题中包含**[Feature Request]**。
 - **文档改进**：如果文档中有拼写错误或错误，请提交带有可能更正的拉取请求。如有必要，您也可以将其添加到[Issues](https://github.com/new-sankaku/manga-editor-desu/issues)中。

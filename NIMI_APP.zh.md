@@ -34,5 +34,5 @@
 ## 帮助与源码
 
 - Nimi 适配仓库：https://github.com/nimiplatform/manga-editor-desu
-- 问题反馈与支持：https://github.com/nimiplatform/manga-editor-desu/issues
+- 问题反馈与支持：[Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - 上游项目（GPL-3.0）：https://github.com/new-sankaku/manga-editor-desu

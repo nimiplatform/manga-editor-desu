@@ -34,5 +34,5 @@ All AI routing and credentials are managed in Nimi Center on your Nimi PC. This 
 ## Help and source
 
 - Nimi adaptation repository: https://github.com/nimiplatform/manga-editor-desu
-- Issue tracker and support: https://github.com/nimiplatform/manga-editor-desu/issues
+- Issue tracker and support: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream project (GPL-3.0): https://github.com/new-sankaku/manga-editor-desu
